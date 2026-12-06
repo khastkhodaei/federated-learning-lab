@@ -305,6 +305,8 @@ def run_full_benchmark(
 
     for idx, algo in enumerate(target_algos, start=1):
         clean_algo = algo.lower().strip()
+        algo_dir = run_dir / clean_algo
+        algo_dir.mkdir(parents=True, exist_ok=True)
         spec = BENCHMARK_CONFIGS.get(clean_algo, {"description": clean_algo, "params": {}})
         seed_metrics_files: list[Path] = []
         seed_round_histories: list[list[dict[str, Any]]] = []
@@ -315,7 +317,7 @@ def run_full_benchmark(
                 if multi_seed_mode
                 else f"{clean_algo}_metrics.json"
             )
-            metrics_file = run_dir / metrics_filename
+            metrics_file = algo_dir / metrics_filename
 
             if skip_existing and metrics_file.is_file():
                 try:
@@ -391,7 +393,7 @@ def run_full_benchmark(
                 benchmark_results[clean_algo] = result
 
         if multi_seed_mode and seed_metrics_files:
-            avg_file = run_dir / f"{clean_algo}_metrics.json"
+            avg_file = algo_dir / f"{clean_algo}_metrics.json"
             avg_data = _average_seed_metrics_files(seed_metrics_files, avg_file)
             if avg_data is not None:
                 benchmark_results[clean_algo] = avg_data

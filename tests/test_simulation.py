@@ -68,12 +68,12 @@ def test_simulation_reports_isolation(tmp_path: Path) -> None:
     )
 
     assert results["rounds_completed"] == 1
-    assert (sim_reports_dir / "fedavg_metrics.json").is_file()
-    assert (sim_reports_dir / "fedavg_loss_curve.png").is_file()
-    assert (sim_reports_dir / "fedavg_accuracy_curves.png").is_file()
-    assert (sim_reports_dir / "fedavg_client_dispersion.png").is_file()
-    assert (sim_reports_dir / "fedavg_round_duration.png").is_file()
-    assert (sim_reports_dir / "fedavg_run.log").is_file()
+    assert (sim_reports_dir / "fedavg" / "fedavg_metrics.json").is_file()
+    assert (sim_reports_dir / "fedavg" / "fedavg_loss_curve.png").is_file()
+    assert (sim_reports_dir / "fedavg" / "fedavg_accuracy_curves.png").is_file()
+    assert (sim_reports_dir / "fedavg" / "fedavg_client_dispersion.png").is_file()
+    assert (sim_reports_dir / "fedavg" / "fedavg_round_duration.png").is_file()
+    assert (sim_reports_dir / "fedavg" / "fedavg_run.log").is_file()
     assert (sim_reports_dir / "config_snapshot.yaml").is_file()
 
 
@@ -131,7 +131,7 @@ def test_local_only_preserves_independent_client_weights_and_logs_metrics(
     final_vec = bytes_to_vector(results["final_model_weights"])
     assert torch.equal(init_vec, final_vec)
 
-    metrics_file = sim_reports_dir / "local_only_metrics.json"
+    metrics_file = sim_reports_dir / "local_only" / "local_only_metrics.json"
     assert metrics_file.is_file()
     with open(metrics_file, "r", encoding="utf-8") as f:
         data = json.load(f)

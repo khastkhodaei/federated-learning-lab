@@ -531,7 +531,7 @@ def test_dfpl_end_to_end_simulation(tmp_path: Path) -> None:
 
     assert results["algorithm"] == "dfpl"
     assert len(results["round_history"]) == 2
-    metrics_file = reports_dir / "dfpl_metrics.json"
+    metrics_file = reports_dir / "dfpl" / "dfpl_metrics.json"
     assert metrics_file.is_file()
     with open(metrics_file, "r", encoding="utf-8") as f:
         payload = json.load(f)

@@ -42,7 +42,7 @@ def test_real_cifar10_multi_round_convergence(tmp_path: Path) -> None:
         assert torch.isfinite(torch.tensor(mean_local_acc))
         assert mean_local_acc > 10.0
 
-    metrics_path = reports_dir / "dfpl_metrics.json"
+    metrics_path = reports_dir / "dfpl" / "dfpl_metrics.json"
     assert metrics_path.is_file(), f"Expected metrics file at {metrics_path}"
     with open(metrics_path, "r", encoding="utf-8") as f:
         metrics_data = json.load(f)

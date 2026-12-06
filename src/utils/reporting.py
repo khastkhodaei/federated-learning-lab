@@ -102,7 +102,7 @@ def save_baseline_report(
     configured_device: str = "cpu",
     seed: int | None = None,
 ) -> dict[str, str]:
-    """Saves structured metrics JSON and training plots flatly inside a run directory.
+    """Saves structured metrics JSON and training plots inside an algorithm subfolder.
 
     Args:
         baseline_name: Identifier for the algorithm (e.g. 'fedavg', 'fedprox').
@@ -117,7 +117,9 @@ def save_baseline_report(
         'accuracy_curves', 'client_dispersion') to their file paths.
     """
     clean_baseline = baseline_name.lower().strip()
-    target_dir = resolve_run_reports_dir(output_dir)
+    run_dir = resolve_run_reports_dir(output_dir)
+    target_dir = run_dir / clean_baseline
+    target_dir.mkdir(parents=True, exist_ok=True)
     prefix = f"{clean_baseline}_seed{seed}" if seed is not None else clean_baseline
 
     json_path = target_dir / f"{prefix}_metrics.json"

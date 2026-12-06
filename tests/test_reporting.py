@@ -60,7 +60,7 @@ def test_save_baseline_report_creates_artifacts() -> None:
             output_dir=tmp_dir,
         )
 
-        target_dir = Path(tmp_dir)
+        target_dir = Path(tmp_dir) / "fedavg"
         assert target_dir.is_dir()
 
         json_path = target_dir / "fedavg_metrics.json"
@@ -95,9 +95,9 @@ def test_save_baseline_report_supports_different_baselines() -> None:
             assert Path(artifacts["metrics_json"]).is_file()
             assert Path(artifacts["loss_curve"]).is_file()
             assert Path(artifacts["round_duration"]).is_file()
-            assert (Path(tmp_dir) / f"{baseline}_metrics.json").is_file()
-            assert (Path(tmp_dir) / f"{baseline}_loss_curve.png").is_file()
-            assert (Path(tmp_dir) / f"{baseline}_round_duration.png").is_file()
+            assert (Path(tmp_dir) / baseline / f"{baseline}_metrics.json").is_file()
+            assert (Path(tmp_dir) / baseline / f"{baseline}_loss_curve.png").is_file()
+            assert (Path(tmp_dir) / baseline / f"{baseline}_round_duration.png").is_file()
 
 
 def test_save_baseline_report_does_not_generate_training_curves() -> None:
@@ -108,7 +108,7 @@ def test_save_baseline_report_does_not_generate_training_curves() -> None:
             output_dir=tmp_dir,
         )
         assert "training_curves" not in artifacts
-        assert not (Path(tmp_dir) / "fedavg_training_curves.png").exists()
+        assert not (Path(tmp_dir) / "fedavg" / "fedavg_training_curves.png").exists()
 
 
 def test_save_baseline_report_records_configured_device_metadata(tmp_path: Path) -> None:
@@ -121,7 +121,7 @@ def test_save_baseline_report_records_configured_device_metadata(tmp_path: Path)
         output_dir=str(tmp_path / "cpu_out"),
         configured_device="cpu",
     )
-    with open(tmp_path / "cpu_out" / "fedavg_metrics.json", "r", encoding="utf-8") as f:
+    with open(tmp_path / "cpu_out" / "fedavg" / "fedavg_metrics.json", "r", encoding="utf-8") as f:
         cpu_data = json.load(f)
     assert cpu_data["hardware"].startswith("CPU")
 
@@ -132,7 +132,7 @@ def test_save_baseline_report_records_configured_device_metadata(tmp_path: Path)
             output_dir=str(tmp_path / "cuda_out"),
             configured_device="cuda",
         )
-        with open(tmp_path / "cuda_out" / "fedavg_metrics.json", "r", encoding="utf-8") as f:
+        with open(tmp_path / "cuda_out" / "fedavg" / "fedavg_metrics.json", "r", encoding="utf-8") as f:
             cuda_data = json.load(f)
         assert cuda_data["hardware"].startswith("GPU")
 

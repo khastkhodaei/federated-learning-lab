@@ -1273,11 +1273,11 @@ def test_dfedpgp_end_to_end_synthetic_simulation(tmp_path: Path) -> None:
     assert results["final_model_weights"] is not None
     assert len(results["final_model_weights"]) > 0
 
-    assert (reports_dir / "dfedpgp_metrics.json").is_file()
-    assert (reports_dir / "dfedpgp_loss_curve.png").is_file()
-    assert (reports_dir / "dfedpgp_accuracy_curves.png").is_file()
-    assert (reports_dir / "dfedpgp_client_dispersion.png").is_file()
-    assert (reports_dir / "dfedpgp_round_duration.png").is_file()
+    assert (reports_dir / "dfedpgp" / "dfedpgp_metrics.json").is_file()
+    assert (reports_dir / "dfedpgp" / "dfedpgp_loss_curve.png").is_file()
+    assert (reports_dir / "dfedpgp" / "dfedpgp_accuracy_curves.png").is_file()
+    assert (reports_dir / "dfedpgp" / "dfedpgp_client_dispersion.png").is_file()
+    assert (reports_dir / "dfedpgp" / "dfedpgp_round_duration.png").is_file()
 
 
 def test_dfedpgp_live_multi_round_grpc_server_and_nodes() -> None:

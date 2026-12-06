@@ -103,17 +103,23 @@ def load_benchmark_metrics(
         "dfpl",
     ]
     base_dir = Path(reports_dir)
+    has_subdir_local_only = (base_dir / "local_only" / "local_only_metrics.json").is_file()
     has_flat_local_only = (base_dir / "local_only_metrics.json").is_file()
     has_legacy_local_only = (base_dir / "local_only" / "metrics.json").is_file()
-    if algorithms is None and (has_flat_local_only or has_legacy_local_only):
+    if algorithms is None and (
+        has_subdir_local_only or has_flat_local_only or has_legacy_local_only
+    ):
         target_algos.append("local_only")
     results: dict[str, dict[str, Any]] = {}
 
     for algo in target_algos:
         clean_algo = algo.lower().strip()
+        algo_subdir_path = base_dir / clean_algo / f"{clean_algo}_metrics.json"
         flat_path = base_dir / f"{clean_algo}_metrics.json"
         legacy_path = base_dir / clean_algo / "metrics.json"
-        if flat_path.is_file():
+        if algo_subdir_path.is_file():
+            json_path = algo_subdir_path
+        elif flat_path.is_file():
             json_path = flat_path
         elif legacy_path.is_file():
             json_path = legacy_path
@@ -121,8 +127,8 @@ def load_benchmark_metrics(
             logger.warning(
                 "metrics.json not found for baseline '%s' at: %s (or %s)",
                 algo,
+                algo_subdir_path,
                 flat_path,
-                legacy_path,
             )
             continue
 

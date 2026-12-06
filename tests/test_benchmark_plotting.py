@@ -94,7 +94,7 @@ def test_run_full_benchmark_synthetic(tmp_path: Path) -> None:
     assert "results" in results
     assert "plots" in results
     assert set(results["results"].keys()) == {"fedavg", "dfedpgp"}
-    assert (tmp_path / "reports" / "dfedpgp_metrics.json").is_file()
+    assert (tmp_path / "reports" / "dfedpgp" / "dfedpgp_metrics.json").is_file()
     assert (tmp_path / "reports" / "config_snapshot.yaml").is_file()
 
 
@@ -159,10 +159,10 @@ def test_multi_seed_mean_std_aggregation_and_cli_parsing(tmp_path: Path) -> None
         partition_seed=42,
     )
     assert bench["seeds"] == [42, 43]
-    assert (tmp_path / "multi_reports" / "fedavg_seed42_metrics.json").is_file()
-    assert (tmp_path / "multi_reports" / "local_only_seed43_metrics.json").is_file()
-    assert (tmp_path / "multi_reports" / "fedavg_metrics.json").is_file()
-    assert (tmp_path / "multi_reports" / "local_only_metrics.json").is_file()
+    assert (tmp_path / "multi_reports" / "fedavg" / "fedavg_seed42_metrics.json").is_file()
+    assert (tmp_path / "multi_reports" / "local_only" / "local_only_seed43_metrics.json").is_file()
+    assert (tmp_path / "multi_reports" / "fedavg" / "fedavg_metrics.json").is_file()
+    assert (tmp_path / "multi_reports" / "local_only" / "local_only_metrics.json").is_file()
     assert (tmp_path / "multi_reports" / "config_snapshot.yaml").is_file()
 
     summary_json = tmp_path / "multi_reports" / "benchmark_summary.json"

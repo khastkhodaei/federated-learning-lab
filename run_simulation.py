@@ -140,12 +140,14 @@ def run_federated_simulation(
         },
     )
 
+    algo_dir = run_dir / eff_algo
+    algo_dir.mkdir(parents=True, exist_ok=True)
     log_filename = (
         f"{eff_algo}_seed{report_seed}_run.log"
         if report_seed is not None
         else f"{eff_algo}_run.log"
     )
-    run_log_handler = logging.FileHandler(run_dir / log_filename, encoding="utf-8")
+    run_log_handler = logging.FileHandler(algo_dir / log_filename, encoding="utf-8")
     run_log_handler.setFormatter(
         logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
     )
