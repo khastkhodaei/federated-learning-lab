@@ -30,11 +30,12 @@ from src.utils.hardware import resolve_device
 
 def test_load_client_config_fallbacks(tmp_path: Path) -> None:
     """load_client_config falls back to top-level fields when nested fields are absent."""
-    # 1. Real configs/config.yaml has top-level num_clients=3, device="cuda", seed=42
+    # 1. Real configs/config.yaml has top-level num_clients=20, device="cuda", seed=42
     cfg = load_client_config("configs/config.yaml")
-    assert cfg.dataset.num_clients == 3
+    assert cfg.dataset.num_clients == 20
     assert cfg.training.device == "cuda"
     assert cfg.dataset.seed == 42
+    assert cfg.dataset.name == "cifar100"
 
     # 2. Nested values win over top-level defaults
     nested_yaml = tmp_path / "nested.yaml"

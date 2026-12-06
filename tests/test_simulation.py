@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 import torch
+from torch.utils.data import DataLoader, TensorDataset
 
 from run_simulation import run_federated_simulation
+from src.utils.evaluation import compute_majority_class_accuracy
 from src.utils.serialization import bytes_to_vector
 
 
@@ -142,3 +144,40 @@ def test_local_only_preserves_independent_client_weights_and_logs_metrics(
         assert "majority_class_accuracy" in r_entry
         assert r_entry["local_accuracy_type"] == "personalized_pre_agg"
         assert r_entry["majority_class_accuracy"] > 0.0
+
+
+@pytest.mark.parametrize("algo", ["dfpl", "dfedpgp"])
+def test_dfpl_dfedpgp_and_majority_floor_on_100_classes(
+    algo: str,
+    tmp_path: Path,
+) -> None:
+    """Verifies DFPL, DFedPGP, and majority_class floor run cleanly on 100-class CIFAR-100 setup."""
+    results = run_federated_simulation(
+        num_clients=2,
+        rounds=2,
+        epochs=1,
+        algorithm=algo,
+        dataset="cifar100",
+        server_port=0,
+        synthetic=True,
+        device="cpu",
+        seed=42,
+        reports_dir=tmp_path / f"{algo}_100c",
+    )
+
+    assert results["algorithm"] == algo
+    assert results["rounds_completed"] == 2
+    assert len(results["round_history"]) == 2
+    # SimpleCNN(num_classes=100) has more parameters than SimpleCNN(num_classes=10)
+    final_vec = bytes_to_vector(results["final_model_weights"])
+    assert final_vec.numel() > 545_098
+
+    # Standalone majority-class floor verification on 100-class labels (e.g. classes 0..99)
+    x = torch.zeros((20, 3, 32, 32))
+    train_y = torch.tensor([99] * 12 + list(range(8)))
+    eval_y = torch.tensor([99] * 7 + [0, 50, 98] + list(range(10)))
+    maj_acc = compute_majority_class_accuracy(
+        DataLoader(TensorDataset(x, train_y), batch_size=10),
+        DataLoader(TensorDataset(x, eval_y), batch_size=10),
+    )
+    assert maj_acc == pytest.approx(7 / 20)

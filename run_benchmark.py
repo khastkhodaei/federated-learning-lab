@@ -231,6 +231,7 @@ def run_full_benchmark(
     device: str | None = None,
     seeds: list[int] | None = None,
     partition_seed: int | None = None,
+    dataset: str | None = None,
 ) -> dict[str, Any]:
     """Orchestrates sequential execution of all baseline simulations and plots comparisons.
 
@@ -278,6 +279,7 @@ def run_full_benchmark(
             "rounds": rounds,
             "epochs": epochs,
             "device": device,
+            "dataset_name": dataset,
             "partition_seed": eff_partition_seed,
             "seeds": eff_seeds if multi_seed_mode else None,
         },
@@ -365,6 +367,7 @@ def run_full_benchmark(
                 device=device,
                 seed=run_seed,
                 partition_seed=eff_partition_seed,
+                dataset=dataset,
                 report_seed=run_seed if multi_seed_mode else None,
                 **run_params,
             )
@@ -570,6 +573,13 @@ def main() -> None:
         default=42,
         help="Fixed dataset partition seed held constant across training seeds",
     )
+    parser.add_argument(
+        "--dataset",
+        "-d",
+        type=str,
+        default=None,
+        help="Dataset name override ('cifar10', 'cifar100', 'mnist', 'fashionmnist')",
+    )
 
     args = parser.parse_args()
     parsed_seeds = parse_seeds(args.seeds)
@@ -593,6 +603,7 @@ def main() -> None:
         device=args.device,
         seeds=parsed_seeds,
         partition_seed=args.partition_seed,
+        dataset=args.dataset,
     )
 
 

@@ -22,7 +22,7 @@ from src.client.config import (
     load_client_config,
 )
 from src.client.node import Node
-from src.datasets.transforms import get_default_transform
+from src.datasets.transforms import get_default_transform, resolve_num_classes
 from src.transport.client import FederatedClient
 from src.utils.hardware import get_hardware_summary, resolve_device
 
@@ -119,7 +119,7 @@ def main() -> None:
         "-d",
         type=str,
         default=None,
-        help="Dataset name: cifar10, mnist, fashion_mnist",
+        help="Dataset name: cifar10, cifar100, mnist, fashion_mnist",
     )
     parser.add_argument(
         "--partition",
@@ -174,6 +174,7 @@ def main() -> None:
         cfg.client_port = args.port
     if args.dataset:
         cfg.dataset.name = args.dataset
+        cfg.model.num_classes = resolve_num_classes(args.dataset)
     if args.partition:
         cfg.dataset.partition = args.partition
     if args.alpha is not None:

@@ -15,6 +15,7 @@ from src.client.config import (
     parse_dfedpgp_client_config,
     parse_dfpl_client_config,
 )
+from src.datasets.transforms import resolve_num_classes
 from src.client.config import (
     DatasetConfig as ClientDatasetConfig,
 )
@@ -48,6 +49,7 @@ class ModelConfig:
 
     name: str = "simple_cnn"
     seed: int = 42
+    num_classes: int | None = None
 
 
 @dataclass
@@ -246,6 +248,7 @@ class UnifiedConfig:
             model=ClientModelConfig(
                 name=self.model.name,
                 seed=self.model.seed,
+                num_classes=resolve_num_classes(self.dataset.name, self.model.num_classes),
             ),
             dataset=ClientDatasetConfig(
                 name=self.dataset.name,
@@ -353,9 +356,11 @@ def load_unified_config(config_path: str | Path) -> UnifiedConfig:
 
     # 2. Model Config
     model_data = raw.get("model", {})
+    raw_num_classes = model_data.get("num_classes")
     model_cfg = ModelConfig(
         name=str(model_data.get("name", "simple_cnn")),
         seed=int(model_data.get("seed", raw.get("seed", 42))),
+        num_classes=int(raw_num_classes) if raw_num_classes is not None else None,
     )
 
     # 3. Training & Optimizer Config

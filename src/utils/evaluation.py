@@ -256,7 +256,7 @@ def get_global_test_loader(
     """Returns a DataLoader for the standard held-out evaluation test set.
 
     Args:
-        dataset_name: Name of the benchmark dataset ('cifar10', 'mnist', 'fashionmnist').
+        dataset_name: Name of the benchmark dataset ('cifar10', 'cifar100', 'mnist', 'fashionmnist').
         data_dir: Root directory where datasets are cached.
         batch_size: Evaluation batch size.
         num_workers: Number of DataLoader worker subprocesses.

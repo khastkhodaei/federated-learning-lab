@@ -12,6 +12,7 @@ from torch.utils.data import DataLoader
 
 from src.baselines.base import ClientTrainer
 from src.client.node import Node
+from src.datasets.transforms import resolve_num_classes
 from src.models.cnn import SimpleCNN
 from src.transport.client import FederatedClient
 from src.utils.hardware import resolve_device
@@ -44,6 +45,7 @@ class ModelConfig:
 
     name: str = "simple_cnn"
     seed: int | None = None
+    num_classes: int | None = None
 
 
 @dataclass
@@ -214,9 +216,11 @@ def load_client_config(
     )
 
     model_data = data.get("model", {})
+    raw_num_classes = model_data.get("num_classes")
     model_cfg = ModelConfig(
         name=model_data.get("name", "simple_cnn"),
         seed=model_data.get("seed"),
+        num_classes=int(raw_num_classes) if raw_num_classes is not None else None,
     )
 
     dataset_data = data.get("dataset", {})
@@ -348,14 +352,15 @@ def create_optimizer_factory(
         )
 
 
-def create_model(model_cfg: ModelConfig) -> nn.Module:
+def create_model(model_cfg: ModelConfig, dataset_name: str = "cifar10") -> nn.Module:
     """Instantiates model architecture according to configuration."""
     name = model_cfg.name.lower().replace("_", "").replace("-", "")
+    num_classes = resolve_num_classes(dataset_name, model_cfg.num_classes)
     if name in ("simplecnn", "cnn"):
-        return SimpleCNN(seed=model_cfg.seed)
+        return SimpleCNN(num_classes=num_classes, seed=model_cfg.seed)
     else:
         logger.warning("Unrecognized model '%s'; defaulting to SimpleCNN", model_cfg.name)
-        return SimpleCNN(seed=model_cfg.seed)
+        return SimpleCNN(num_classes=num_classes, seed=model_cfg.seed)
 
 
 def create_trainer(
@@ -515,7 +520,7 @@ def create_client_node(
     config.training.device = resolve_device(config.training.device)
 
     # 1. Model
-    model = create_model(config.model)
+    model = create_model(config.model, dataset_name=config.dataset.name)
 
     # 2. Loss Criterion & Optimizer
     criterion = create_criterion(config.training.loss)

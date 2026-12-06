@@ -25,7 +25,7 @@ from fl_data_generator import FederatedDataset
 
 from src.baselines import create_server_strategy
 from src.client import create_client_node
-from src.datasets.transforms import get_default_transform
+from src.datasets.transforms import get_default_transform, resolve_num_classes
 from src.models.cnn import SimpleCNN
 from src.server.dispatch import dispatch_round
 from src.server.server import FederatedServer
@@ -54,6 +54,7 @@ def run_federated_simulation(
     device: str | None = None,
     seed: int | None = None,
     partition_seed: int | None = None,
+    dataset: str | None = None,
     # FedProx
     mu: float | None = None,
     # Ditto
@@ -119,6 +120,10 @@ def run_federated_simulation(
     target_device = torch.device(device_name)
     eff_seed = seed if seed is not None else (u_cfg.seed or 42)
     eff_partition_seed = partition_seed if partition_seed is not None else (u_cfg.seed or 42)
+    eff_dataset = (dataset if dataset is not None else u_cfg.dataset.name).lower().strip()
+    eff_num_classes = resolve_num_classes(
+        eff_dataset, getattr(u_cfg.model, "num_classes", None)
+    )
     run_dir = resolve_run_reports_dir(reports_dir)
     save_config_snapshot(
         run_dir,
@@ -130,6 +135,8 @@ def run_federated_simulation(
             "epochs": eff_epochs,
             "device": device_name,
             "seed": eff_seed,
+            "dataset_name": eff_dataset,
+            "num_classes": eff_num_classes,
         },
     )
 
@@ -169,7 +176,7 @@ def run_federated_simulation(
     )
 
     # 2. Setup Central Coordinator Server
-    global_model = SimpleCNN(seed=eff_seed).to(target_device)
+    global_model = SimpleCNN(num_classes=eff_num_classes, seed=eff_seed).to(target_device)
     initial_weights = model_to_bytes(global_model)
 
     server = FederatedServer(
@@ -182,10 +189,12 @@ def run_federated_simulation(
     # 3. Base Client Configuration with Overrides
     base_cfg = u_cfg.to_client_config(client_id=0)
     base_cfg.server_address = server_addr
+    base_cfg.dataset.name = eff_dataset
     base_cfg.dataset.num_clients = eff_clients
     base_cfg.dataset.seed = eff_partition_seed
     base_cfg.dataset.shuffle_seed = eff_seed
     base_cfg.model.seed = eff_seed
+    base_cfg.model.num_classes = eff_num_classes
     base_cfg.algorithm = eff_algo
     base_cfg.training.device = device_name
 
@@ -233,11 +242,15 @@ def run_federated_simulation(
     fed_dataset = None
     synthetic_loaders = []
     if synthetic:
-        logger.info("Using synthetic data partition for %d clients...", eff_clients)
+        logger.info(
+            "Using synthetic data partition (%d classes) for %d clients...",
+            eff_num_classes,
+            eff_clients,
+        )
         synth_gen = torch.Generator().manual_seed(eff_partition_seed)
         for idx in range(eff_clients):
             inputs = torch.randn(32, 3, 32, 32, generator=synth_gen)
-            targets = torch.randint(0, 10, (32,), generator=synth_gen)
+            targets = torch.randint(0, eff_num_classes, (32,), generator=synth_gen)
             loader_gen = torch.Generator().manual_seed(eff_seed + idx)
             synthetic_loaders.append(
                 DataLoader(
@@ -574,6 +587,13 @@ def main() -> None:
         help="Run using fast synthetic tensors (bypasses data downloading)",
     )
     parser.add_argument(
+        "--dataset",
+        "-d",
+        type=str,
+        default=None,
+        help="Dataset name override ('cifar10', 'cifar100', 'mnist', 'fashionmnist')",
+    )
+    parser.add_argument(
         "--reports-dir",
         type=str,
         default="reports",
@@ -706,6 +726,7 @@ def main() -> None:
         synthetic=args.synthetic,
         device=args.device,
         seed=args.seed,
+        dataset=args.dataset,
         mu=args.mu,
         lambda_penalty=args.lambda_penalty,
         personalized_epochs=args.personalized_epochs,

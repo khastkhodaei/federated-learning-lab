@@ -76,3 +76,25 @@ def test_simple_cnn_extract_features_gradient_flow() -> None:
     # Classification head is not involved in feature extraction
     assert model.fc_out.weight.grad is None
 
+
+def test_cifar100_config_resolves_num_classes_and_model_logits() -> None:
+    """Verifies cifar100 config resolves num_classes=100 and SimpleCNN outputs shape (B, 100)."""
+    from src.client.config import create_model
+    from src.utils.config import load_unified_config
+
+    u_cfg = load_unified_config("configs/config.yaml")
+    assert u_cfg.dataset.name == "cifar100"
+    assert u_cfg.epochs == 5
+    assert u_cfg.num_clients == 20
+    assert u_cfg.rounds == 40
+    assert u_cfg.dataset.alpha == 0.3
+    assert u_cfg.dataset.batch_size == 64
+
+    client_cfg = u_cfg.to_client_config(client_id=0)
+    assert client_cfg.model.num_classes == 100
+
+    model = create_model(client_cfg.model, dataset_name=client_cfg.dataset.name)
+    assert isinstance(model, SimpleCNN)
+    logits = model(torch.randn(5, 3, 32, 32))
+    assert logits.shape == (5, 100)
+

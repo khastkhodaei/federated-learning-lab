@@ -123,9 +123,12 @@ def test_resolve_server_settings_regression_real_unified_config() -> None:
     settings = resolve_server_settings(args, u_cfg)
 
     assert settings.port == 50051
-    assert settings.num_clients == 3
-    assert settings.rounds == 50
-    assert settings.epochs == 1
+    assert settings.num_clients == u_cfg.num_clients
+    assert settings.rounds == u_cfg.rounds
+    assert settings.epochs == u_cfg.epochs
+    assert settings.epochs == 5
+    assert settings.num_clients == 20
+    assert settings.rounds == 40
     assert settings.seed == 42
     assert settings.baseline == "fedavg"
 

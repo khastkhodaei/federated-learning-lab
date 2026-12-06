@@ -16,6 +16,7 @@ import torch
 
 from src.baselines import create_server_strategy
 from src.config import UnifiedConfig, load_unified_config
+from src.datasets.transforms import resolve_num_classes
 from src.models.cnn import SimpleCNN
 from src.server.dispatch import dispatch_round
 from src.server.server import FederatedServer
@@ -246,8 +247,18 @@ def main() -> None:
     print(f"       Config: {args.config}")
     print("=" * 65 + "\n")
 
-    logger.info("Initializing global SimpleCNN model (seed=%d) on %s...", settings.seed, settings.device)
-    global_model = SimpleCNN(seed=settings.seed).to(server_device)
+    dataset_name = u_cfg.dataset.name if hasattr(u_cfg, "dataset") else "cifar10"
+    eff_num_classes = resolve_num_classes(
+        dataset_name, getattr(getattr(u_cfg, "model", None), "num_classes", None)
+    )
+    logger.info(
+        "Initializing global SimpleCNN model (dataset=%s, num_classes=%d, seed=%d) on %s...",
+        dataset_name,
+        eff_num_classes,
+        settings.seed,
+        settings.device,
+    )
+    global_model = SimpleCNN(num_classes=eff_num_classes, seed=settings.seed).to(server_device)
     initial_weights = model_to_bytes(global_model)
     logger.info("Global model initialized (%d bytes).", len(initial_weights))
 
@@ -266,10 +277,9 @@ def main() -> None:
 
     # Pre-load global held-out evaluation test set
     try:
-        dataset_name = u_cfg.dataset.name if hasattr(u_cfg, "dataset") else "cifar10"
         global_test_loader = get_global_test_loader(
             dataset_name=dataset_name,
-            data_dir="./data",
+            data_dir=u_cfg.dataset.data_dir if hasattr(u_cfg, "dataset") else "./data",
             batch_size=128,
             download=False,
         )

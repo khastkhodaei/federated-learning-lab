@@ -5,7 +5,7 @@ import torch.nn.functional as F
 
 
 class SimpleCNN(nn.Module):
-    """Simple 2-layer Convolutional Neural Network with 1 hidden FC layer for CIFAR-10."""
+    """Simple 2-layer Convolutional Neural Network with 1 hidden FC layer for CIFAR-10/100."""
 
     def __init__(
         self, in_channels: int = 3, num_classes: int = 10, seed: Optional[int] = None
