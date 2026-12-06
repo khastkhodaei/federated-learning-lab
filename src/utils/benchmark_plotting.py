@@ -103,20 +103,33 @@ def load_benchmark_metrics(
         "dfpl",
     ]
     base_dir = Path(reports_dir)
-    if algorithms is None and (base_dir / "local_only" / "metrics.json").is_file():
+    has_flat_local_only = (base_dir / "local_only_metrics.json").is_file()
+    has_legacy_local_only = (base_dir / "local_only" / "metrics.json").is_file()
+    if algorithms is None and (has_flat_local_only or has_legacy_local_only):
         target_algos.append("local_only")
     results: dict[str, dict[str, Any]] = {}
 
     for algo in target_algos:
-        json_path = base_dir / algo.lower().strip() / "metrics.json"
-        if not json_path.is_file():
-            logger.warning("metrics.json not found for baseline '%s' at: %s", algo, json_path)
+        clean_algo = algo.lower().strip()
+        flat_path = base_dir / f"{clean_algo}_metrics.json"
+        legacy_path = base_dir / clean_algo / "metrics.json"
+        if flat_path.is_file():
+            json_path = flat_path
+        elif legacy_path.is_file():
+            json_path = legacy_path
+        else:
+            logger.warning(
+                "metrics.json not found for baseline '%s' at: %s (or %s)",
+                algo,
+                flat_path,
+                legacy_path,
+            )
             continue
 
         try:
             with open(json_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            results[algo.lower().strip()] = data
+            results[clean_algo] = data
             logger.info(
                 "Loaded metrics for '%s' (%d rounds recorded)",
                 algo,
@@ -151,14 +164,18 @@ def plot_global_accuracy_comparison(
         if not rounds_data:
             continue
 
-        rounds = [int(r.get("round", i + 1)) for i, r in enumerate(rounds_data)]
-        global_accs = [
-            float(r.get("global_test_accuracy", 0.0)) * 100.0 for r in rounds_data
+        valid_pairs = [
+            (int(r.get("round", i + 1)), float(r["global_test_accuracy"]) * 100.0)
+            for i, r in enumerate(rounds_data)
+            if r.get("global_test_accuracy") is not None
         ]
+        if not valid_pairs:
+            continue
 
+        rounds, global_accs = zip(*valid_pairs, strict=True)
         style = ALGORITHM_STYLES.get(algo, DEFAULT_STYLE)
-        window = min(10, len(global_accs)) if global_accs else 1
-        last10_acc = sum(global_accs[-window:]) / window if global_accs else 0.0
+        window = min(10, len(global_accs))
+        last10_acc = sum(global_accs[-window:]) / window
         label_text = f"{style['label']} (Last-10: {last10_acc:.1f}%)"
 
         ax.plot(
@@ -304,20 +321,30 @@ def plot_benchmark_summary(
             continue
 
         rounds = [int(r.get("round", i + 1)) for i, r in enumerate(rounds_data)]
-        g_accs = [float(r.get("global_test_accuracy", 0.0)) * 100.0 for r in rounds_data]
-        l_accs = [float(r.get("mean_local_test_accuracy", 0.0)) * 100.0 for r in rounds_data]
+        g_pairs = [
+            (int(r.get("round", i + 1)), float(r["global_test_accuracy"]) * 100.0)
+            for i, r in enumerate(rounds_data)
+            if r.get("global_test_accuracy") is not None
+        ]
+        l_accs = [
+            float(r.get("local_test_accuracy", r.get("mean_local_test_accuracy", 0.0))) * 100.0
+            for r in rounds_data
+        ]
 
         style = ALGORITHM_STYLES.get(algo, DEFAULT_STYLE)
         lbl = style["label"]
         window = min(10, len(rounds_data))
-        g_last10 = sum(g_accs[-window:]) / window if g_accs else 0.0
         l_last10 = sum(l_accs[-window:]) / window if l_accs else 0.0
 
-        ax_g.plot(
-            rounds, g_accs, marker=style["marker"], color=style["color"],
-            linestyle=style["linestyle"], linewidth=1.8, markersize=4,
-            label=f"{lbl} ({g_last10:.1f}%)", alpha=0.9,
-        )
+        if g_pairs:
+            g_rounds, g_vals = zip(*g_pairs, strict=True)
+            g_win = min(10, len(g_vals))
+            g_last10 = sum(g_vals[-g_win:]) / g_win
+            ax_g.plot(
+                g_rounds, g_vals, marker=style["marker"], color=style["color"],
+                linestyle=style["linestyle"], linewidth=1.8, markersize=4,
+                label=f"{lbl} ({g_last10:.1f}%)", alpha=0.9,
+            )
         ax_l.plot(
             rounds, l_accs, marker=style["marker"], color=style["color"],
             linestyle=style["linestyle"], linewidth=1.8, markersize=4,
@@ -354,8 +381,16 @@ def plot_benchmark_summary(
         rounds_data = data.get("rounds", [])
         if not rounds_data:
             continue
-        g_accs = [float(r.get("global_test_accuracy", 0.0)) * 100.0 for r in rounds_data]
-        gol_accs = [float(r.get("global_on_local_accuracy", 0.0)) * 100.0 for r in rounds_data]
+        g_accs = [
+            float(r["global_test_accuracy"]) * 100.0
+            for r in rounds_data
+            if r.get("global_test_accuracy") is not None
+        ]
+        gol_accs = [
+            float(r["global_on_local_accuracy"]) * 100.0
+            for r in rounds_data
+            if r.get("global_on_local_accuracy") is not None
+        ]
         l_accs = [
             float(r.get("local_test_accuracy", r.get("mean_local_test_accuracy", 0.0))) * 100.0
             for r in rounds_data
@@ -363,11 +398,15 @@ def plot_benchmark_summary(
         maj_accs = [float(r.get("majority_class_accuracy", 0.0)) * 100.0 for r in rounds_data]
         losses = [float(r.get("weighted_loss", 0.0)) for r in rounds_data]
         window = min(10, len(rounds_data))
+        g_win = min(10, len(g_accs)) if g_accs else 1
+        gol_win = min(10, len(gol_accs)) if gol_accs else 1
         summary_data[algo] = {
-            "last_10_global_accuracy": round(sum(g_accs[-window:]) / window, 4),
-            "final_global_accuracy": round(g_accs[-1], 4),
-            "last_10_global_on_local_accuracy": round(sum(gol_accs[-window:]) / window, 4),
-            "final_global_on_local_accuracy": round(gol_accs[-1], 4),
+            "last_10_global_accuracy": round(sum(g_accs[-g_win:]) / g_win, 4) if g_accs else None,
+            "final_global_accuracy": round(g_accs[-1], 4) if g_accs else None,
+            "last_10_global_on_local_accuracy": (
+                round(sum(gol_accs[-gol_win:]) / gol_win, 4) if gol_accs else None
+            ),
+            "final_global_on_local_accuracy": round(gol_accs[-1], 4) if gol_accs else None,
             "last_10_local_accuracy": round(sum(l_accs[-window:]) / window, 4),
             "final_local_accuracy": round(l_accs[-1], 4),
             "majority_class_accuracy": round(maj_accs[-1], 4),

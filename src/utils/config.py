@@ -116,6 +116,7 @@ class PerFedAvgConfig:
 
     alpha_lr: float = 0.01
     beta_lr: float = 0.005
+    outer_momentum: float = 0.0
 
 
 @dataclass
@@ -225,6 +226,9 @@ class UnifiedConfig:
         perfedavg_cfg = getattr(self.baselines, "perfedavg", None)
         alpha_val = getattr(perfedavg_cfg, "alpha_lr", 0.01) if perfedavg_cfg else 0.01
         beta_val = getattr(perfedavg_cfg, "beta_lr", 0.005) if perfedavg_cfg else 0.005
+        outer_momentum_val = (
+            getattr(perfedavg_cfg, "outer_momentum", 0.0) if perfedavg_cfg else 0.0
+        )
 
         pfedgraph_cfg = getattr(self.baselines, "pfedgraph", None)
         graph_alpha = getattr(pfedgraph_cfg, "alpha", 0.1) if pfedgraph_cfg else 0.1
@@ -271,6 +275,7 @@ class UnifiedConfig:
             perfedavg=PerFedAvgClientConfig(
                 alpha_lr=alpha_val,
                 beta_lr=beta_val,
+                outer_momentum=outer_momentum_val,
             ),
             pfedgraph=PFedGraphClientConfig(
                 alpha=graph_alpha,

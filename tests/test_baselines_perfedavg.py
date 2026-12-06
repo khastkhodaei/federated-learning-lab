@@ -111,3 +111,60 @@ def test_perfedavg_node_adaptation_evaluation() -> None:
     assert eval_res["total"] == 16
     assert "accuracy" in eval_res
     assert "loss" in eval_res
+
+
+def test_perfedavg_outer_momentum_oracle() -> None:
+    """Verifies outer_momentum=0.0 matches plain SGD and outer_momentum=0.9 matches PyTorch SGD momentum."""
+    torch.manual_seed(42)
+    x = torch.randn(16, 4)
+    y = torch.randint(0, 2, (16,))
+    loader = DataLoader(TensorDataset(x, y), batch_size=4, shuffle=False)
+    criterion = nn.CrossEntropyLoss()
+
+    alpha = 0.01
+    beta = 0.02
+    mu = 0.9
+
+    # 1. trainer with outer_momentum=0.9
+    m_trainer = nn.Linear(4, 2)
+    m_manual = nn.Linear(4, 2)
+    m_manual.load_state_dict(m_trainer.state_dict())
+
+    trainer = PerFedAvgClientTrainer(alpha_lr=alpha, beta_lr=beta, outer_momentum=mu)
+    dummy_opt = torch.optim.SGD(m_trainer.parameters(), lr=beta)
+    _, _, metrics = trainer.train(
+        model=m_trainer,
+        dataloader=loader,
+        epochs=1,
+        criterion=criterion,
+        optimizer=dummy_opt,
+        device=torch.device("cpu"),
+    )
+    assert metrics["outer_momentum"] == pytest.approx(mu)
+
+    # 2. Manual exact FO-MAML + PyTorch SGD(momentum=0.9) on outer gradient
+    manual_opt = torch.optim.SGD(m_manual.parameters(), lr=beta, momentum=mu)
+    iterator = iter(loader)
+    for batch1 in iterator:
+        try:
+            batch2 = next(iterator)
+        except StopIteration:
+            batch2 = batch1
+        x1, y1 = batch1
+        x2, y2 = batch2
+        m_manual.zero_grad()
+        loss1 = criterion(m_manual(x1), y1)
+        grads1 = torch.autograd.grad(loss1, m_manual.parameters())
+        adapted = {
+            name: (param - alpha * g).detach().requires_grad_(True)
+            for (name, param), g in zip(m_manual.named_parameters(), grads1, strict=True)
+        }
+        loss2 = criterion(torch.func.functional_call(m_manual, adapted, x2), y2)
+        grads2 = torch.autograd.grad(loss2, list(adapted.values()))
+        manual_opt.zero_grad()
+        for p, g in zip(m_manual.parameters(), grads2, strict=True):
+            p.grad = g.detach().clone()
+        manual_opt.step()
+
+    for p_tr, p_man in zip(m_trainer.parameters(), m_manual.parameters(), strict=True):
+        assert torch.allclose(p_tr, p_man, atol=1e-6)

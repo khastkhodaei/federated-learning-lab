@@ -497,7 +497,7 @@ def test_dfpl_config_yaml_loading() -> None:
     cfg = load_unified_config("configs/config.yaml")
     assert hasattr(cfg.baselines, "dfpl")
     assert cfg.baselines.dfpl.lambda_proto == 0.1
-    assert cfg.baselines.dfpl.normalize_prototypes is False
+    assert cfg.baselines.dfpl.normalize_prototypes is True
     assert cfg.baselines.dfpl.loss_type == "mse"
     assert cfg.baselines.dfpl.aggregate_weights is True
 
@@ -531,7 +531,7 @@ def test_dfpl_end_to_end_simulation(tmp_path: Path) -> None:
 
     assert results["algorithm"] == "dfpl"
     assert len(results["round_history"]) == 2
-    metrics_file = reports_dir / "dfpl" / "metrics.json"
+    metrics_file = reports_dir / "dfpl_metrics.json"
     assert metrics_file.is_file()
     with open(metrics_file, "r", encoding="utf-8") as f:
         payload = json.load(f)

@@ -36,6 +36,7 @@ from src.utils.evaluation import (
     get_global_test_loader,
 )
 from src.utils.hardware import resolve_device
+from src.utils.reporting import resolve_run_reports_dir, save_config_snapshot
 from src.utils.serialization import model_to_bytes
 
 logger = logging.getLogger("simulation")
@@ -61,6 +62,7 @@ def run_federated_simulation(
     # Per-FedAvg
     alpha_lr: float | None = None,
     beta_lr: float | None = None,
+    outer_momentum: float | None = None,
     # pFedGraph
     graph_alpha: float | None = None,
     graph_lam: float | None = None,
@@ -74,6 +76,7 @@ def run_federated_simulation(
     # DFPL
     lambda_proto: float | None = None,
     loss_type: str | None = None,
+    report_seed: int | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Runs a complete federated training simulation across any supported baseline.
@@ -116,6 +119,31 @@ def run_federated_simulation(
     target_device = torch.device(device_name)
     eff_seed = seed if seed is not None else (u_cfg.seed or 42)
     eff_partition_seed = partition_seed if partition_seed is not None else (u_cfg.seed or 42)
+    run_dir = resolve_run_reports_dir(reports_dir)
+    save_config_snapshot(
+        run_dir,
+        config_path=config_path,
+        overrides={
+            "algorithm": eff_algo,
+            "num_clients": eff_clients,
+            "rounds": eff_rounds,
+            "epochs": eff_epochs,
+            "device": device_name,
+            "seed": eff_seed,
+        },
+    )
+
+    log_filename = (
+        f"{eff_algo}_seed{report_seed}_run.log"
+        if report_seed is not None
+        else f"{eff_algo}_run.log"
+    )
+    run_log_handler = logging.FileHandler(run_dir / log_filename, encoding="utf-8")
+    run_log_handler.setFormatter(
+        logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
+    )
+    root_logger = logging.getLogger()
+    root_logger.addHandler(run_log_handler)
 
     logger.info("=" * 70)
     logger.info(
@@ -173,8 +201,14 @@ def run_federated_simulation(
     elif eff_algo in ("perfedavg", "per_fedavg", "fomaml"):
         eff_alpha_lr = alpha_lr if alpha_lr is not None else getattr(u_cfg.baselines.perfedavg, "alpha_lr", 0.01)
         eff_beta_lr = beta_lr if beta_lr is not None else getattr(u_cfg.baselines.perfedavg, "beta_lr", 0.005)
+        eff_outer_mom = (
+            outer_momentum
+            if outer_momentum is not None
+            else getattr(u_cfg.baselines.perfedavg, "outer_momentum", 0.0)
+        )
         base_cfg.perfedavg.alpha_lr = float(eff_alpha_lr)
         base_cfg.perfedavg.beta_lr = float(eff_beta_lr)
+        base_cfg.perfedavg.outer_momentum = float(eff_outer_mom)
     elif eff_algo in ("pfedgraph", "graph"):
         eff_graph_alpha = graph_alpha if graph_alpha is not None else getattr(u_cfg.baselines.pfedgraph, "alpha", 0.1)
         eff_graph_lam = graph_lam if graph_lam is not None else getattr(u_cfg.baselines.pfedgraph, "lam", 0.01)
@@ -308,40 +342,49 @@ def run_federated_simulation(
                 else 0.0
             )
 
-            global_acc = 0.0
-            if global_test_loader is not None and server.global_model is not None:
-                eval_metrics = evaluate_model(
-                    model=server.global_model,
-                    dataloader=global_test_loader,
-                    device=target_device,
-                )
-                global_acc = float(eval_metrics.get("accuracy", 0.0))
+            global_acc: float | None = None
+            mean_global_on_local_acc: float | None = None
+            if eff_algo != "local_only":
+                global_acc = 0.0
+                if global_test_loader is not None and server.global_model is not None:
+                    eval_metrics = evaluate_model(
+                        model=server.global_model,
+                        dataloader=global_test_loader,
+                        device=target_device,
+                    )
+                    global_acc = float(eval_metrics.get("accuracy", 0.0))
 
-            global_on_local_accs: list[float] = []
-            agg_global_bytes = server.get_global_weights()
-            if agg_global_bytes:
-                for node in nodes:
-                    gol_metrics = node.evaluate_weights_on_local(agg_global_bytes)
-                    if gol_metrics.get("total", 0) > 0:
-                        global_on_local_accs.append(float(gol_metrics["accuracy"]))
-            mean_global_on_local_acc = (
-                float(sum(global_on_local_accs) / len(global_on_local_accs))
-                if global_on_local_accs
-                else 0.0
-            )
+                global_on_local_accs: list[float] = []
+                agg_global_bytes = server.get_global_weights()
+                if agg_global_bytes:
+                    for node in nodes:
+                        gol_metrics = node.evaluate_weights_on_local(agg_global_bytes)
+                        if gol_metrics.get("total", 0) > 0:
+                            global_on_local_accs.append(float(gol_metrics["accuracy"]))
+                mean_global_on_local_acc = (
+                    float(sum(global_on_local_accs) / len(global_on_local_accs))
+                    if global_on_local_accs
+                    else 0.0
+                )
 
             acc_label = (
                 "Personalized Local Acc (pre-agg)"
                 if local_acc_type == "personalized_pre_agg"
                 else "Local Acc (pre-agg)"
             )
+            global_str = f"{global_acc * 100:.2f}%" if global_acc is not None else "N/A"
+            gol_str = (
+                f"{mean_global_on_local_acc * 100:.2f}%"
+                if mean_global_on_local_acc is not None
+                else "N/A"
+            )
             logger.info(
-                "Round %d/%d completed in %.2fs: Global Acc: %.2f%% | Global-on-Local: %.2f%% | Mean %s: %.2f%% | Majority Floor: %.2f%% | Client Accs: %s",
+                "Round %d/%d completed in %.2fs: Global Acc: %s | Global-on-Local: %s | Mean %s: %.2f%% | Majority Floor: %.2f%% | Client Accs: %s",
                 r,
                 eff_rounds,
                 elapsed,
-                global_acc * 100,
-                mean_global_on_local_acc * 100,
+                global_str,
+                gol_str,
                 acc_label,
                 mean_local_acc * 100,
                 majority_class_acc * 100,
@@ -355,9 +398,13 @@ def run_federated_simulation(
                 "total_samples": total_samples,
                 "avg_client_loss": round(avg_client_loss, 4),
                 "round_loss": round(avg_client_loss, 4),
-                "global_accuracy": round(global_acc * 100, 2),
-                "global_acc": round(global_acc * 100, 2),
-                "global_on_local_accuracy": round(mean_global_on_local_acc * 100, 2),
+                "global_accuracy": round(global_acc * 100, 2) if global_acc is not None else None,
+                "global_acc": round(global_acc * 100, 2) if global_acc is not None else None,
+                "global_on_local_accuracy": (
+                    round(mean_global_on_local_acc * 100, 2)
+                    if mean_global_on_local_acc is not None
+                    else None
+                ),
                 "mean_local_accuracy": round(mean_local_acc * 100, 2),
                 "mean_local_acc": round(mean_local_acc * 100, 2),
                 "local_test_accuracy": round(mean_local_acc * 100, 2),
@@ -380,13 +427,15 @@ def run_federated_simulation(
         for r_rec in round_history:
             c_accs = [a / 100.0 for a in r_rec.get("client_accuracies", [])]
             local_val = r_rec.get("local_test_accuracy", r_rec.get("mean_local_accuracy", 0.0)) / 100.0
+            raw_global = r_rec.get("global_accuracy")
+            raw_gol = r_rec.get("global_on_local_accuracy")
             rep_item = {
                 "round": r_rec.get("round_id", 1),
                 "duration_seconds": r_rec.get("elapsed_sec", 0.0),
                 "total_samples": r_rec.get("total_samples", 0),
                 "weighted_loss": r_rec.get("avg_client_loss", 0.0),
-                "global_test_accuracy": r_rec.get("global_accuracy", 0.0) / 100.0,
-                "global_on_local_accuracy": r_rec.get("global_on_local_accuracy", 0.0) / 100.0,
+                "global_test_accuracy": (raw_global / 100.0) if raw_global is not None else None,
+                "global_on_local_accuracy": (raw_gol / 100.0) if raw_gol is not None else None,
                 "local_test_accuracy": local_val,
                 "mean_local_test_accuracy": local_val,
                 "local_accuracy_type": r_rec.get("local_accuracy_type", local_acc_type),
@@ -406,8 +455,9 @@ def run_federated_simulation(
             artifacts = save_baseline_report(
                 baseline_name=eff_algo,
                 round_history=reporting_history,
-                output_dir=str(reports_dir),
+                output_dir=str(run_dir),
                 configured_device=device_name,
+                seed=report_seed,
             )
         except Exception as rep_err:
             logger.warning("Could not save baseline report: %s", rep_err)
@@ -417,6 +467,7 @@ def run_federated_simulation(
             "algorithm": eff_algo,
             "num_clients": eff_clients,
             "rounds_completed": eff_rounds,
+            "reports_dir": str(run_dir),
             "round_history": round_history,
             "initial_model_weights": initial_weights,
             "final_model_weights": final_weights,
@@ -435,6 +486,8 @@ def run_federated_simulation(
         return result
 
     finally:
+        root_logger.removeHandler(run_log_handler)
+        run_log_handler.close()
         for node in nodes:
             try:
                 node.stop(grace=0)
@@ -564,6 +617,13 @@ def main() -> None:
         help="[Per-FedAvg] Outer-loop meta-update learning rate beta (default: 0.005)",
     )
     parser.add_argument(
+        "--outer-momentum",
+        dest="outer_momentum",
+        type=float,
+        default=None,
+        help="[Per-FedAvg] Outer-loop SGD momentum factor (default: 0.0)",
+    )
+    parser.add_argument(
         "--graph-alpha",
         dest="graph_alpha",
         type=float,
@@ -651,6 +711,7 @@ def main() -> None:
         personalized_epochs=args.personalized_epochs,
         alpha_lr=args.alpha_lr,
         beta_lr=args.beta_lr,
+        outer_momentum=args.outer_momentum,
         graph_alpha=args.graph_alpha,
         graph_lam=args.graph_lam,
         out_degree=args.out_degree,

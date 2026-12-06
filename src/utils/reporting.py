@@ -12,10 +12,55 @@ from pathlib import Path
 from typing import Any
 
 import matplotlib
+import yaml
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+
+
+def resolve_run_reports_dir(reports_dir: str | Path = "reports") -> Path:
+    """Resolves the target output directory for a simulation or benchmark run.
+
+    When passed the base ``"reports"`` directory, creates and returns a timestamped
+    run directory ``reports/YYYY-MM-DD_HH-MM-SS``. Explicit non-default paths are
+    used directly.
+    """
+    base = Path(reports_dir)
+    if base == Path("reports"):
+        run_dir = base / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    else:
+        run_dir = base
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir
+
+
+def save_config_snapshot(
+    output_dir: str | Path,
+    config_path: str | Path | None = None,
+    overrides: dict[str, Any] | None = None,
+) -> str:
+    """Saves an exact YAML snapshot of the active configuration in ``output_dir``."""
+    target_dir = Path(output_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    snapshot_path = target_dir / "config_snapshot.yaml"
+
+    data: dict[str, Any] = {}
+    if config_path is not None and Path(config_path).is_file():
+        with open(config_path, "r", encoding="utf-8") as f:
+            loaded = yaml.safe_load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+
+    if overrides:
+        for k, v in overrides.items():
+            if v is not None:
+                data[k] = v
+
+    with open(snapshot_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, sort_keys=False)
+
+    return str(snapshot_path)
 
 
 def parse_client_message_metrics(message: str) -> dict[str, float]:
@@ -53,32 +98,33 @@ def parse_client_message_metrics(message: str) -> dict[str, float]:
 def save_baseline_report(
     baseline_name: str,
     round_history: list[dict[str, Any]],
-    output_dir: str = "reports",
+    output_dir: str | Path = "reports",
     configured_device: str = "cpu",
+    seed: int | None = None,
 ) -> dict[str, str]:
-    """Saves structured metrics.json, loss_curve.png, round_duration.png,
-
-    accuracy_curves.png, and client_dispersion.png under reports/<baseline>/.
+    """Saves structured metrics JSON and training plots flatly inside a run directory.
 
     Args:
         baseline_name: Identifier for the algorithm (e.g. 'fedavg', 'fedprox').
         round_history: List of per-round metric dicts containing 'round', 'duration_seconds',
                        'weighted_loss', 'total_samples', etc.
-        output_dir: Base directory for reports (default: 'reports').
+        output_dir: Run directory (or base 'reports' dir, which resolves to a timestamped subfolder).
+        configured_device: Effective compute device label for hardware metadata.
+        seed: Optional random seed suffix for multi-seed runs.
 
     Returns:
         Dict mapping artifact keys ('metrics_json', 'loss_curve', 'round_duration',
-        'accuracy_curves', 'client_dispersion') to their absolute file paths.
+        'accuracy_curves', 'client_dispersion') to their file paths.
     """
     clean_baseline = baseline_name.lower().strip()
-    target_dir = Path(output_dir) / clean_baseline
-    target_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = resolve_run_reports_dir(output_dir)
+    prefix = f"{clean_baseline}_seed{seed}" if seed is not None else clean_baseline
 
-    json_path = target_dir / "metrics.json"
-    loss_path = target_dir / "loss_curve.png"
-    duration_path = target_dir / "round_duration.png"
-    acc_path = target_dir / "accuracy_curves.png"
-    dispersion_path = target_dir / "client_dispersion.png"
+    json_path = target_dir / f"{prefix}_metrics.json"
+    loss_path = target_dir / f"{prefix}_loss_curve.png"
+    duration_path = target_dir / f"{prefix}_round_duration.png"
+    acc_path = target_dir / f"{prefix}_accuracy_curves.png"
+    dispersion_path = target_dir / f"{prefix}_client_dispersion.png"
 
     # 1. Build and serialize structured JSON
     from src.utils.hardware import get_hardware_summary
@@ -90,20 +136,25 @@ def save_baseline_report(
         "total_rounds": len(round_history),
         "rounds": round_history,
     }
+    if seed is not None:
+        report_data["seed"] = int(seed)
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(report_data, f, indent=2)
 
     rounds = [int(r.get("round", i + 1)) for i, r in enumerate(round_history)]
     losses = [float(r.get("weighted_loss", 0.0)) for r in round_history]
     durations = [float(r.get("duration_seconds", 0.0)) for r in round_history]
-    global_accs = [
-        float(r.get("global_test_accuracy", 0.0)) * 100 for r in round_history
+    global_points = [
+        (int(r.get("round", i + 1)), float(r["global_test_accuracy"]) * 100.0)
+        for i, r in enumerate(round_history)
+        if r.get("global_test_accuracy") is not None
     ]
     local_mean_accs = [
-        float(r.get("mean_local_test_accuracy", 0.0)) * 100 for r in round_history
+        float(r.get("local_test_accuracy", r.get("mean_local_test_accuracy", 0.0))) * 100.0
+        for r in round_history
     ]
     local_std_accs = [
-        float(r.get("std_local_test_accuracy", 0.0)) * 100 for r in round_history
+        float(r.get("std_local_test_accuracy", 0.0)) * 100.0 for r in round_history
     ]
 
     # 2. Render Plot 1: Training Loss vs. Round
@@ -160,15 +211,17 @@ def save_baseline_report(
 
     # 4. Render Plot 3: Accuracy Curves (Global vs. Local)
     fig_acc, ax_a = plt.subplots(figsize=(6.5, 4.5), dpi=150)
-    ax_a.plot(
-        rounds,
-        global_accs,
-        marker="s",
-        color="#1f77b4",
-        linewidth=2.2,
-        markersize=6,
-        label="Global Test Acc (Balanced)",
-    )
+    if global_points:
+        g_rounds, g_vals = zip(*global_points, strict=True)
+        ax_a.plot(
+            g_rounds,
+            g_vals,
+            marker="s",
+            color="#1f77b4",
+            linewidth=2.2,
+            markersize=6,
+            label="Global Test Acc (Balanced)",
+        )
     ax_a.plot(
         rounds,
         local_mean_accs,

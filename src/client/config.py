@@ -83,6 +83,7 @@ class PerFedAvgClientConfig:
 
     alpha_lr: float = 0.01
     beta_lr: float = 0.005
+    outer_momentum: float = 0.0
 
 
 @dataclass
@@ -274,6 +275,7 @@ def load_client_config(
     perfedavg_cfg = PerFedAvgClientConfig(
         alpha_lr=float(perfedavg_data.get("alpha_lr", perfedavg_data.get("alpha", 0.01))),
         beta_lr=float(perfedavg_data.get("beta_lr", perfedavg_data.get("beta", 0.005))),
+        outer_momentum=float(perfedavg_data.get("outer_momentum", 0.0)),
     )
 
     pfedgraph_data = data.get("pfedgraph", {}) or data.get("baselines", {}).get("pfedgraph", {})
@@ -363,6 +365,7 @@ def create_trainer(
     personalized_epochs: int = 1,
     alpha_lr: float = 0.01,
     beta_lr: float = 0.005,
+    outer_momentum: float = 0.0,
     lr_backbone: float | None = None,
     lr_head: float | None = None,
     head_epochs: int | None = None,
@@ -401,6 +404,7 @@ def create_trainer(
         return PerFedAvgClientTrainer(
             alpha_lr=alpha_lr,
             beta_lr=beta_lr,
+            outer_momentum=outer_momentum,
         )
     elif algo in ("ditto",):
         from src.baselines.ditto.trainer import DittoClientTrainer
@@ -449,6 +453,9 @@ def create_trainer_from_config(config: ClientConfig) -> ClientTrainer:
     beta_val = (
         getattr(perfedavg_cfg, "beta_lr", 0.005) if perfedavg_cfg is not None else 0.005
     )
+    outer_momentum_val = (
+        getattr(perfedavg_cfg, "outer_momentum", 0.0) if perfedavg_cfg is not None else 0.0
+    )
     dfedpgp_cfg = getattr(config, "dfedpgp", None)
     dfpl_cfg = getattr(config, "dfpl", None)
     return create_trainer(
@@ -458,6 +465,7 @@ def create_trainer_from_config(config: ClientConfig) -> ClientTrainer:
         personalized_epochs=pers_epochs,
         alpha_lr=alpha_val,
         beta_lr=beta_val,
+        outer_momentum=outer_momentum_val,
         lr_backbone=getattr(dfedpgp_cfg, "lr_backbone", None),
         lr_head=getattr(dfedpgp_cfg, "lr_head", None),
         head_epochs=getattr(dfedpgp_cfg, "head_epochs", None),

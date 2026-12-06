@@ -66,12 +66,13 @@ def test_simulation_reports_isolation(tmp_path: Path) -> None:
     )
 
     assert results["rounds_completed"] == 1
-    fedavg_dir = sim_reports_dir / "fedavg"
-    assert (fedavg_dir / "metrics.json").is_file()
-    assert (fedavg_dir / "loss_curve.png").is_file()
-    assert (fedavg_dir / "accuracy_curves.png").is_file()
-    assert (fedavg_dir / "client_dispersion.png").is_file()
-    assert (fedavg_dir / "round_duration.png").is_file()
+    assert (sim_reports_dir / "fedavg_metrics.json").is_file()
+    assert (sim_reports_dir / "fedavg_loss_curve.png").is_file()
+    assert (sim_reports_dir / "fedavg_accuracy_curves.png").is_file()
+    assert (sim_reports_dir / "fedavg_client_dispersion.png").is_file()
+    assert (sim_reports_dir / "fedavg_round_duration.png").is_file()
+    assert (sim_reports_dir / "fedavg_run.log").is_file()
+    assert (sim_reports_dir / "config_snapshot.yaml").is_file()
 
 
 def test_ditto_matches_fedavg_round1_under_multi_client_simulation(tmp_path: Path) -> None:
@@ -128,15 +129,15 @@ def test_local_only_preserves_independent_client_weights_and_logs_metrics(
     final_vec = bytes_to_vector(results["final_model_weights"])
     assert torch.equal(init_vec, final_vec)
 
-    metrics_file = sim_reports_dir / "local_only" / "metrics.json"
+    metrics_file = sim_reports_dir / "local_only_metrics.json"
     assert metrics_file.is_file()
     with open(metrics_file, "r", encoding="utf-8") as f:
         data = json.load(f)
 
     assert len(data["rounds"]) == 2
     for r_entry in data["rounds"]:
-        assert "global_test_accuracy" in r_entry
-        assert "global_on_local_accuracy" in r_entry
+        assert r_entry["global_test_accuracy"] is None
+        assert r_entry["global_on_local_accuracy"] is None
         assert "local_test_accuracy" in r_entry
         assert "majority_class_accuracy" in r_entry
         assert r_entry["local_accuracy_type"] == "personalized_pre_agg"

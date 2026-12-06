@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 from pathlib import Path
 
@@ -6,7 +7,9 @@ import pytest
 
 from src.utils.reporting import (
     parse_client_message_metrics,
+    resolve_run_reports_dir,
     save_baseline_report,
+    save_config_snapshot,
 )
 
 
@@ -57,12 +60,12 @@ def test_save_baseline_report_creates_artifacts() -> None:
             output_dir=tmp_dir,
         )
 
-        target_dir = Path(tmp_dir) / "fedavg"
+        target_dir = Path(tmp_dir)
         assert target_dir.is_dir()
 
-        json_path = target_dir / "metrics.json"
-        loss_plot_path = target_dir / "loss_curve.png"
-        duration_plot_path = target_dir / "round_duration.png"
+        json_path = target_dir / "fedavg_metrics.json"
+        loss_plot_path = target_dir / "fedavg_loss_curve.png"
+        duration_plot_path = target_dir / "fedavg_round_duration.png"
 
         assert json_path.is_file()
         assert loss_plot_path.is_file()
@@ -92,9 +95,9 @@ def test_save_baseline_report_supports_different_baselines() -> None:
             assert Path(artifacts["metrics_json"]).is_file()
             assert Path(artifacts["loss_curve"]).is_file()
             assert Path(artifacts["round_duration"]).is_file()
-            assert (Path(tmp_dir) / baseline / "metrics.json").is_file()
-            assert (Path(tmp_dir) / baseline / "loss_curve.png").is_file()
-            assert (Path(tmp_dir) / baseline / "round_duration.png").is_file()
+            assert (Path(tmp_dir) / f"{baseline}_metrics.json").is_file()
+            assert (Path(tmp_dir) / f"{baseline}_loss_curve.png").is_file()
+            assert (Path(tmp_dir) / f"{baseline}_round_duration.png").is_file()
 
 
 def test_save_baseline_report_does_not_generate_training_curves() -> None:
@@ -105,7 +108,7 @@ def test_save_baseline_report_does_not_generate_training_curves() -> None:
             output_dir=tmp_dir,
         )
         assert "training_curves" not in artifacts
-        assert not (Path(tmp_dir) / "fedavg" / "training_curves.png").exists()
+        assert not (Path(tmp_dir) / "fedavg_training_curves.png").exists()
 
 
 def test_save_baseline_report_records_configured_device_metadata(tmp_path: Path) -> None:
@@ -118,7 +121,7 @@ def test_save_baseline_report_records_configured_device_metadata(tmp_path: Path)
         output_dir=str(tmp_path / "cpu_out"),
         configured_device="cpu",
     )
-    with open(tmp_path / "cpu_out" / "fedavg" / "metrics.json", "r", encoding="utf-8") as f:
+    with open(tmp_path / "cpu_out" / "fedavg_metrics.json", "r", encoding="utf-8") as f:
         cpu_data = json.load(f)
     assert cpu_data["hardware"].startswith("CPU")
 
@@ -129,6 +132,33 @@ def test_save_baseline_report_records_configured_device_metadata(tmp_path: Path)
             output_dir=str(tmp_path / "cuda_out"),
             configured_device="cuda",
         )
-        with open(tmp_path / "cuda_out" / "fedavg" / "metrics.json", "r", encoding="utf-8") as f:
+        with open(tmp_path / "cuda_out" / "fedavg_metrics.json", "r", encoding="utf-8") as f:
             cuda_data = json.load(f)
         assert cuda_data["hardware"].startswith("GPU")
+
+
+def test_timestamped_run_dir_flat_layout_and_config_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies default 'reports' resolves to a timestamped dir with flat files and config_snapshot.yaml."""
+    monkeypatch.chdir(tmp_path)
+    src_cfg = tmp_path / "custom_config.yaml"
+    src_cfg.write_text("seed: 42\ndataset:\n  alpha: 0.3\n", encoding="utf-8")
+
+    run_dir = resolve_run_reports_dir("reports")
+    assert run_dir.parent == Path("reports")
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}", run_dir.name)
+    assert run_dir.is_dir()
+
+    snap_path = Path(
+        save_config_snapshot(run_dir, config_path=src_cfg, overrides={"num_clients": 20})
+    )
+    assert snap_path == run_dir / "config_snapshot.yaml"
+    assert snap_path.is_file()
+    snap_text = snap_path.read_text(encoding="utf-8")
+    assert "alpha: 0.3" in snap_text
+    assert "num_clients: 20" in snap_text
+
+    # Calling resolve_run_reports_dir on the resolved run_dir returns it directly without nesting
+    assert resolve_run_reports_dir(run_dir) == run_dir

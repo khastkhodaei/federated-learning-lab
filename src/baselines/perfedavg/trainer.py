@@ -24,9 +24,13 @@ class PerFedAvgClientTrainer(ClientTrainer):
         self,
         alpha_lr: float = 0.01,
         beta_lr: float = 0.005,
+        outer_momentum: float = 0.0,
     ) -> None:
+        if outer_momentum < 0.0:
+            raise ValueError(f"outer_momentum must be non-negative, got {outer_momentum}.")
         self.alpha_lr = float(alpha_lr)
         self.beta_lr = float(beta_lr)
+        self.outer_momentum = float(outer_momentum)
 
     def train(
         self,
@@ -39,6 +43,7 @@ class PerFedAvgClientTrainer(ClientTrainer):
         global_weights: bytes | None = None,
         alpha_lr: float | None = None,
         beta_lr: float | None = None,
+        outer_momentum: float | None = None,
         **kwargs: Any,
     ) -> tuple[bytes, int, dict[str, float]]:
         """Executes First-Order MAML meta-learning steps on local client batches.
@@ -46,15 +51,23 @@ class PerFedAvgClientTrainer(ClientTrainer):
         1. Sample batch D1 -> compute inner gradient grad_w L(w; D1).
         2. Compute temporary adapted weights w' = w - alpha * grad1.
         3. Sample batch D2 -> compute outer gradient g = grad_{w'} L(w'; D2).
-        4. Update actual model parameters w_new = w - beta * g.
+        4. Update actual model parameters w_new = w - beta * v (with optional outer momentum).
         """
         model.train()
         effective_alpha = float(alpha_lr if alpha_lr is not None else self.alpha_lr)
         effective_beta = float(beta_lr if beta_lr is not None else self.beta_lr)
+        effective_momentum = float(
+            outer_momentum if outer_momentum is not None else self.outer_momentum
+        )
+        if effective_momentum < 0.0:
+            raise ValueError(
+                f"outer_momentum must be non-negative, got {effective_momentum}."
+            )
 
         total_samples = 0
         total_meta_loss = 0.0
         batches_count = 0
+        momentum_buffers: list[torch.Tensor] | None = None
 
         for _ in range(epochs):
             iterator = iter(dataloader)
@@ -91,10 +104,19 @@ class PerFedAvgClientTrainer(ClientTrainer):
                     create_graph=False,
                 )
 
-                # d) Update actual model parameters: w_new = w - beta * grads2
+                # d) Update actual model parameters with optional outer SGD momentum
                 with torch.no_grad():
-                    for p, g in zip(model.parameters(), grads2):
-                        p.sub_(effective_beta * g)
+                    if effective_momentum == 0.0:
+                        for p, g in zip(model.parameters(), grads2):
+                            p.sub_(effective_beta * g)
+                    elif momentum_buffers is None:
+                        momentum_buffers = [g.detach().clone() for g in grads2]
+                        for p, buf in zip(model.parameters(), momentum_buffers):
+                            p.sub_(effective_beta * buf)
+                    else:
+                        for p, g, buf in zip(model.parameters(), grads2, momentum_buffers):
+                            buf.mul_(effective_momentum).add_(g)
+                            p.sub_(effective_beta * buf)
 
                 batch_samples = y1.size(0) + y2.size(0)
                 total_samples += batch_samples
@@ -108,6 +130,7 @@ class PerFedAvgClientTrainer(ClientTrainer):
             "loss": avg_loss,
             "alpha_lr": effective_alpha,
             "beta_lr": effective_beta,
+            "outer_momentum": effective_momentum,
         }
 
         return updated_weights, total_samples, metrics

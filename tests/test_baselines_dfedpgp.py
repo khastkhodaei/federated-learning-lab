@@ -1091,12 +1091,13 @@ def test_dfedpgp_unified_config_yaml_loading_and_to_client_config(tmp_path: Path
     repo_config_path = Path(__file__).resolve().parent.parent / "configs" / "config.yaml"
     with open(repo_config_path, "r", encoding="utf-8") as f:
         raw_repo_yaml = yaml.safe_load(f)
-    assert raw_repo_yaml["baselines"]["dfedpgp"] == {"out_degree": 1, "time_varying": True}
+    assert "out_degree" in raw_repo_yaml["baselines"]["dfedpgp"]
+    assert raw_repo_yaml["baselines"]["dfedpgp"]["time_varying"] is True
 
     repo_cfg = load_unified_config(repo_config_path)
     assert repo_cfg.baselines.dfedpgp == DFedPGPConfig(
-        out_degree=1,
-        time_varying=True,
+        out_degree=int(raw_repo_yaml["baselines"]["dfedpgp"]["out_degree"]),
+        time_varying=bool(raw_repo_yaml["baselines"]["dfedpgp"]["time_varying"]),
         lr_backbone=None,
         lr_head=None,
         head_epochs=None,
@@ -1272,12 +1273,11 @@ def test_dfedpgp_end_to_end_synthetic_simulation(tmp_path: Path) -> None:
     assert results["final_model_weights"] is not None
     assert len(results["final_model_weights"]) > 0
 
-    dfed_reports = reports_dir / "dfedpgp"
-    assert (dfed_reports / "metrics.json").is_file()
-    assert (dfed_reports / "loss_curve.png").is_file()
-    assert (dfed_reports / "accuracy_curves.png").is_file()
-    assert (dfed_reports / "client_dispersion.png").is_file()
-    assert (dfed_reports / "round_duration.png").is_file()
+    assert (reports_dir / "dfedpgp_metrics.json").is_file()
+    assert (reports_dir / "dfedpgp_loss_curve.png").is_file()
+    assert (reports_dir / "dfedpgp_accuracy_curves.png").is_file()
+    assert (reports_dir / "dfedpgp_client_dispersion.png").is_file()
+    assert (reports_dir / "dfedpgp_round_duration.png").is_file()
 
 
 def test_dfedpgp_live_multi_round_grpc_server_and_nodes() -> None:

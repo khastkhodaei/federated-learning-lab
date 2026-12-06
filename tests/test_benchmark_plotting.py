@@ -94,7 +94,8 @@ def test_run_full_benchmark_synthetic(tmp_path: Path) -> None:
     assert "results" in results
     assert "plots" in results
     assert set(results["results"].keys()) == {"fedavg", "dfedpgp"}
-    assert (tmp_path / "reports" / "dfedpgp" / "metrics.json").is_file()
+    assert (tmp_path / "reports" / "dfedpgp_metrics.json").is_file()
+    assert (tmp_path / "reports" / "config_snapshot.yaml").is_file()
 
 
 def test_multi_seed_mean_std_aggregation_and_cli_parsing(tmp_path: Path) -> None:
@@ -144,25 +145,27 @@ def test_multi_seed_mean_std_aggregation_and_cli_parsing(tmp_path: Path) -> None
     assert summary["local_test_accuracy_std"] == pytest.approx(0.0)
     assert summary["majority_class_accuracy_mean"] == pytest.approx(60.0)
 
-    # End-to-end 2-seed synthetic benchmark execution
-    output_dir = tmp_path / "multi_plots"
+    # End-to-end 2-seed synthetic benchmark execution (including local_only None global metrics)
     bench = run_full_benchmark(
         rounds=2,
         clients=2,
         epochs=1,
         algorithms=["fedavg", "local_only"],
         reports_dir=str(tmp_path / "multi_reports"),
-        output_dir=str(output_dir),
+        output_dir=None,
         synthetic=True,
         device="cpu",
         seeds=[42, 43],
         partition_seed=42,
     )
     assert bench["seeds"] == [42, 43]
-    assert (tmp_path / "multi_reports" / "seed_42" / "fedavg" / "metrics.json").is_file()
-    assert (tmp_path / "multi_reports" / "seed_43" / "local_only" / "metrics.json").is_file()
+    assert (tmp_path / "multi_reports" / "fedavg_seed42_metrics.json").is_file()
+    assert (tmp_path / "multi_reports" / "local_only_seed43_metrics.json").is_file()
+    assert (tmp_path / "multi_reports" / "fedavg_metrics.json").is_file()
+    assert (tmp_path / "multi_reports" / "local_only_metrics.json").is_file()
+    assert (tmp_path / "multi_reports" / "config_snapshot.yaml").is_file()
 
-    summary_json = output_dir / "benchmark_summary.json"
+    summary_json = tmp_path / "multi_reports" / "benchmark_summary.json"
     assert summary_json.is_file()
     with open(summary_json, "r", encoding="utf-8") as f:
         payload = json.load(f)
@@ -173,3 +176,9 @@ def test_multi_seed_mean_std_aggregation_and_cli_parsing(tmp_path: Path) -> None
         assert "global_on_local_accuracy_mean" in payload[algo]
         assert "local_test_accuracy_mean" in payload[algo]
         assert "majority_class_accuracy_mean" in payload[algo]
+
+    # local_only must record None for global metrics across summary JSON
+    assert payload["local_only"]["last_10_global_accuracy"] is None
+    assert payload["local_only"]["final_global_accuracy"] is None
+    assert payload["local_only"]["global_test_accuracy_mean"] is None
+    assert payload["local_only"]["global_on_local_accuracy_mean"] is None

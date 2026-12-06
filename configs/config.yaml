@@ -19,8 +19,8 @@ server_port: 50051
 dataset:
   name: "cifar10"
   partition: "dirichlet"
-  alpha: 0.1
-  batch_size: 32
+  alpha: 0.3
+  batch_size: 64
   data_dir: "./data"
   val_ratio: 0.2
 
@@ -42,22 +42,23 @@ training:
 baselines:
   fedavg: {}
   fedprox:
-    mu: 0.01
+    mu: 0.1
   ditto:
-    lambda_penalty: 0.1
+    lambda_penalty: 0.5
     personalized_epochs: 1
   perfedavg:
     alpha_lr: 0.01
-    beta_lr: 0.005
+    beta_lr: 0.01
+    outer_momentum: 0.9
   pfedgraph:
     alpha: 0.1
-    lam: 0.01
+    lam: 0.5
   dfedpgp:
-    out_degree: 1
+    out_degree: 2
     time_varying: true
   dfpl:
     lambda_proto: 0.1
-    normalize_prototypes: false
+    normalize_prototypes: true
     loss_type: "mse"
     aggregate_weights: true
   local_only: {}
