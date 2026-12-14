@@ -1,0 +1,12 @@
+{
+  "name": "ring_4_directed",
+  "directed": true,
+  "seed": 42,
+  "node_ids": ["n0", "n1", "n2", "n3"],
+  "matrix": [
+    [0, 1, 0, 0],
+    [0, 0, 1, 0],
+    [0, 0, 0, 1],
+    [1, 0, 0, 0]
+  ]
+}

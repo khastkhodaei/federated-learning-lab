@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package p2p;
+
+service PeerNodeService {
+  rpc Ready (ReadyRequest) returns (ReadyResponse);
+  rpc StartRound (StartRoundRequest) returns (StartRoundResponse);
+  rpc DeliverMessage (PeerMessage) returns (DeliverAck);
+  rpc GetLedger (LedgerRequest) returns (LedgerResponse);
+}
+
+message ReadyRequest {}
+
+message ReadyResponse {
+  bool ready = 1;
+  string node_id = 2;
+}
+
+message StartRoundRequest {
+  int32 round_id = 1;
+}
+
+message StartRoundResponse {
+  bool success = 1;
+  string node_id = 2;
+  int32 round_id = 3;
+  string message = 4;
+}
+
+message PeerMessage {
+  string sender = 1;
+  string receiver = 2;
+  int32 round_id = 3;
+  bytes payload_bytes = 4;
+}
+
+message DeliverAck {
+  bool accepted = 1;
+  int32 num_bytes = 2;
+  string sha256 = 3;
+}
+
+message LedgerRequest {}
+
+message ProtoLedgerEntry {
+  int32 round_id = 1;
+  string sender = 2;
+  string receiver = 3;
+  int32 num_bytes = 4;
+  string sha256 = 5;
+  string direction = 6;
+}
+
+message LedgerResponse {
+  string node_id = 1;
+  repeated ProtoLedgerEntry entries = 2;
+}

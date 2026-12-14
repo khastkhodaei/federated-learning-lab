@@ -1,0 +1,128 @@
+services:
+  n0:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: p2p_n0
+    command:
+    - python
+    - -m
+    - src.p2p.cli
+    - node
+    - --matrix
+    - /app/configs/topologies/ring_4.json
+    - --node-id
+    - n0
+    - --host
+    - 0.0.0.0
+    - --port
+    - '50051'
+    - --seed
+    - '42'
+    volumes:
+    - ./configs:/app/configs:ro
+    networks:
+    - p2p_net
+  n1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: p2p_n1
+    command:
+    - python
+    - -m
+    - src.p2p.cli
+    - node
+    - --matrix
+    - /app/configs/topologies/ring_4.json
+    - --node-id
+    - n1
+    - --host
+    - 0.0.0.0
+    - --port
+    - '50051'
+    - --seed
+    - '42'
+    volumes:
+    - ./configs:/app/configs:ro
+    networks:
+    - p2p_net
+  n2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: p2p_n2
+    command:
+    - python
+    - -m
+    - src.p2p.cli
+    - node
+    - --matrix
+    - /app/configs/topologies/ring_4.json
+    - --node-id
+    - n2
+    - --host
+    - 0.0.0.0
+    - --port
+    - '50051'
+    - --seed
+    - '42'
+    volumes:
+    - ./configs:/app/configs:ro
+    networks:
+    - p2p_net
+  n3:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: p2p_n3
+    command:
+    - python
+    - -m
+    - src.p2p.cli
+    - node
+    - --matrix
+    - /app/configs/topologies/ring_4.json
+    - --node-id
+    - n3
+    - --host
+    - 0.0.0.0
+    - --port
+    - '50051'
+    - --seed
+    - '42'
+    volumes:
+    - ./configs:/app/configs:ro
+    networks:
+    - p2p_net
+  harness:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: p2p_harness
+    depends_on:
+    - n0
+    - n1
+    - n2
+    - n3
+    command:
+    - python
+    - -m
+    - src.p2p.cli
+    - harness
+    - --matrix
+    - /app/configs/topologies/ring_4.json
+    - --rounds
+    - '2'
+    - --port
+    - '50051'
+    - --output
+    - /app/reports/p2p/comm_ledger.json
+    volumes:
+    - ./configs:/app/configs:ro
+    - ./reports:/app/reports
+    networks:
+    - p2p_net
+networks:
+  p2p_net:
+    driver: bridge

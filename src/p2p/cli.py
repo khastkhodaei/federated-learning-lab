@@ -1,0 +1,176 @@
+"""CLI entrypoints for P2P nodes, control harness, matrix generation, and docker-compose."""
+
+import argparse
+import json
+import logging
+from pathlib import Path
+import signal
+import sys
+
+from src.p2p.compose import write_compose_file
+from src.p2p.harness import RoundHarness, assert_edge_confinement
+from src.p2p.ledger import MessageLedger
+from src.p2p.matrix import (
+    TopologyMatrix,
+    generate_fully_connected_matrix,
+    generate_random_fixed_matrix,
+    generate_ring_matrix,
+    load_matrix,
+    save_matrix,
+)
+from src.p2p.node import PeerNode
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="[%(asctime)s] [P2P] %(levelname)s: %(message)s",
+    datefmt="%H:%M:%S",
+)
+
+
+def docker_address_book(matrix: TopologyMatrix, port: int) -> dict[str, str]:
+    """Maps each node_id to its Docker Compose DNS name `<node_id>:<port>`."""
+    return {nid: f"{nid}:{port}" for nid in matrix.node_ids}
+
+
+def format_ledger_table(ledger: MessageLedger) -> str:
+    """Formats merged round rows into an ASCII table for visual verification."""
+    rows = ledger.merged_round_rows()
+    header = (
+        f"{'round':>5} | {'sender':<6} | {'receiver':<8} | {'bytes':>5} | "
+        f"{'sent_sha256':<12} | {'recv_sha256':<12} | {'match'}"
+    )
+    sep = "-" * len(header)
+    lines = [header, sep]
+    for r in rows:
+        s_hash = (r["sent_sha256"] or "-")[:12]
+        r_hash = (r["received_sha256"] or "-")[:12]
+        lines.append(
+            f"{r['round']:>5} | {r['sender']:<6} | {r['receiver']:<8} | "
+            f"{r['num_bytes']:>5} | {s_hash:<12} | {r_hash:<12} | {r['hash_match']}"
+        )
+    return "\n".join(lines)
+
+
+def _cmd_node(args: argparse.Namespace) -> None:
+    matrix = load_matrix(args.matrix)
+    if args.peers_json:
+        with open(args.peers_json, "r", encoding="utf-8") as f:
+            address_book = json.load(f)
+    else:
+        address_book = docker_address_book(matrix, args.port)
+
+    node = PeerNode(
+        node_id=args.node_id,
+        matrix=matrix,
+        address_book=address_book,
+        host=args.host,
+        port=args.port,
+        seed=args.seed,
+    )
+    node.start()
+
+    def _shutdown(_signum: int, _frame: object) -> None:
+        node.stop(grace=1.0)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+    node.wait_for_termination()
+
+
+def _cmd_harness(args: argparse.Namespace) -> None:
+    matrix = load_matrix(args.matrix)
+    if args.peers_json:
+        with open(args.peers_json, "r", encoding="utf-8") as f:
+            address_book = json.load(f)
+    else:
+        address_book = docker_address_book(matrix, args.port)
+
+    harness = RoundHarness(matrix=matrix, address_book=address_book)
+    harness.wait_until_ready(timeout=args.ready_timeout)
+    ledger = harness.run_rounds(rounds=args.rounds)
+    assert_edge_confinement(ledger, matrix)
+
+    out_path = ledger.save_json(args.output)
+    print(format_ledger_table(ledger))
+    print(f"\nSaved ledger to {out_path}")
+
+
+def _cmd_gen_matrix(args: argparse.Namespace) -> None:
+    if args.kind == "ring":
+        topo = generate_ring_matrix(
+            args.num_nodes, directed=not args.undirected, seed=args.seed
+        )
+    elif args.kind == "fully_connected":
+        topo = generate_fully_connected_matrix(args.num_nodes, seed=args.seed)
+    elif args.kind == "random_fixed":
+        topo = generate_random_fixed_matrix(
+            args.num_nodes,
+            out_degree=args.out_degree,
+            seed=args.seed,
+            directed=not args.undirected,
+        )
+    else:
+        raise ValueError(f"Unsupported kind '{args.kind}'.")
+    dest = save_matrix(topo, args.output)
+    print(f"Wrote {topo.name} ({topo.num_nodes} nodes) to {dest}")
+
+
+def _cmd_gen_compose(args: argparse.Namespace) -> None:
+    matrix = load_matrix(args.matrix)
+    dest = write_compose_file(
+        matrix=matrix,
+        matrix_path=args.matrix,
+        dest_path=args.output,
+        rounds=args.rounds,
+        node_port=args.port,
+    )
+    print(f"Wrote docker-compose for {matrix.num_nodes} nodes to {dest}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="P2P gRPC communication layer CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_node = sub.add_parser("node", help="Run a single gRPC PeerNode")
+    p_node.add_argument("--matrix", required=True)
+    p_node.add_argument("--node-id", required=True)
+    p_node.add_argument("--host", default="0.0.0.0")
+    p_node.add_argument("--port", type=int, default=50051)
+    p_node.add_argument("--seed", type=int, default=42)
+    p_node.add_argument("--peers-json", default=None)
+    p_node.set_defaults(func=_cmd_node)
+
+    p_harness = sub.add_parser("harness", help="Run control harness against peers")
+    p_harness.add_argument("--matrix", required=True)
+    p_harness.add_argument("--rounds", type=int, default=2)
+    p_harness.add_argument("--port", type=int, default=50051)
+    p_harness.add_argument("--ready-timeout", type=float, default=30.0)
+    p_harness.add_argument("--peers-json", default=None)
+    p_harness.add_argument("--output", default="reports/p2p/comm_ledger.json")
+    p_harness.set_defaults(func=_cmd_harness)
+
+    p_gen_m = sub.add_parser("gen-matrix", help="Generate adjacency matrix JSON")
+    p_gen_m.add_argument(
+        "--kind", choices=["ring", "fully_connected", "random_fixed"], required=True
+    )
+    p_gen_m.add_argument("--num-nodes", type=int, required=True)
+    p_gen_m.add_argument("--out-degree", type=int, default=2)
+    p_gen_m.add_argument("--seed", type=int, default=42)
+    p_gen_m.add_argument("--undirected", action="store_true")
+    p_gen_m.add_argument("--output", required=True)
+    p_gen_m.set_defaults(func=_cmd_gen_matrix)
+
+    p_gen_c = sub.add_parser("gen-compose", help="Generate docker-compose.yml from matrix")
+    p_gen_c.add_argument("--matrix", required=True)
+    p_gen_c.add_argument("--rounds", type=int, default=2)
+    p_gen_c.add_argument("--port", type=int, default=50051)
+    p_gen_c.add_argument("--output", default="docker-compose.yml")
+    p_gen_c.set_defaults(func=_cmd_gen_compose)
+
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
