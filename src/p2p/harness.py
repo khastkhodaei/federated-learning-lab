@@ -6,7 +6,7 @@ import time
 
 import grpc
 
-from src.p2p.ledger import ChurnEvent, LedgerEntry, MessageLedger
+from src.p2p.ledger import ChurnEvent, LedgerEntry, MessageLedger, RejectedEvent
 from src.p2p.matrix import TopologyMatrix
 from src.p2p.p2p_pb2 import (
     LedgerRequest,
@@ -162,4 +162,16 @@ class RoundHarness:
                 for ev in resp.churn_events
             ]
             combined.extend_churn_events(churn_events)
+            rejected_events = [
+                RejectedEvent(
+                    round_id=ev.round_id,
+                    sender=ev.sender,
+                    receiver=ev.receiver,
+                    reason=ev.reason,
+                    num_bytes=ev.num_bytes,
+                    sha256=ev.sha256,
+                )
+                for ev in resp.rejected_events
+            ]
+            combined.extend_rejected_events(rejected_events)
         return combined

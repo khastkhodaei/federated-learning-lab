@@ -57,6 +57,21 @@ class ChurnEvent:
         }
 
 
+@dataclass(frozen=True)
+class RejectedEvent:
+    """Records a duplicate or late message rejected by the receiving node."""
+
+    round_id: int
+    sender: str
+    receiver: str
+    reason: str  # "duplicate" or "late"
+    num_bytes: int
+    sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
 class MessageLedger:
     """Thread-safe append-only ledger of P2P message transfers."""
 
@@ -64,6 +79,7 @@ class MessageLedger:
         self._lock = threading.Lock()
         self._entries: list[LedgerEntry] = []
         self._churn_events: list[ChurnEvent] = []
+        self._rejected_events: list[RejectedEvent] = []
 
     def record(
         self,
@@ -112,6 +128,32 @@ class MessageLedger:
         with self._lock:
             self._churn_events.extend(events)
 
+    def record_rejected(
+        self,
+        round_id: int,
+        sender: str,
+        receiver: str,
+        reason: str,
+        payload_bytes: bytes,
+    ) -> RejectedEvent:
+        if reason not in ("duplicate", "late"):
+            raise ValueError(f"reason must be 'duplicate' or 'late', got '{reason}'.")
+        event = RejectedEvent(
+            round_id=int(round_id),
+            sender=str(sender),
+            receiver=str(receiver),
+            reason=reason,
+            num_bytes=len(payload_bytes),
+            sha256=sha256_bytes(payload_bytes),
+        )
+        with self._lock:
+            self._rejected_events.append(event)
+        return event
+
+    def extend_rejected_events(self, events: Sequence[RejectedEvent]) -> None:
+        with self._lock:
+            self._rejected_events.extend(events)
+
     @property
     def entries(self) -> list[LedgerEntry]:
         with self._lock:
@@ -121,6 +163,11 @@ class MessageLedger:
     def churn_events(self) -> list[ChurnEvent]:
         with self._lock:
             return list(self._churn_events)
+
+    @property
+    def rejected_events(self) -> list[RejectedEvent]:
+        with self._lock:
+            return list(self._rejected_events)
 
     def canonical_rows(self) -> list[tuple[int, str, str, str, int, str]]:
         """Returns deterministically sorted rows across all recorded entries."""
@@ -175,6 +222,13 @@ class MessageLedger:
             "churn_events": [
                 ev.to_dict()
                 for ev in sorted(self.churn_events, key=lambda x: (x.round_id, x.receiver))
+            ],
+            "rejected_events": [
+                ev.to_dict()
+                for ev in sorted(
+                    self.rejected_events,
+                    key=lambda x: (x.round_id, x.sender, x.receiver, x.reason),
+                )
             ],
             "summary_table": self.merged_round_rows(),
         }

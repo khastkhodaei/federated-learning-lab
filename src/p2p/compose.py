@@ -17,6 +17,11 @@ def build_compose_dict(
     output_ledger: str = "/app/reports/p2p/comm_ledger.json",
     payload_bytes: int | None = None,
     scalar_values: Sequence[float] | None = None,
+    wait_timeout: float = 30.0,
+    rpc_timeout: float = 60.0,
+    ready_timeout: float = 60.0,
+    max_workers: int | None = None,
+    churn_mode: bool = False,
 ) -> dict[str, Any]:
     """Builds a docker-compose specification with N node services + 1 control harness."""
     if scalar_values is not None and len(scalar_values) != matrix.num_nodes:
@@ -45,7 +50,15 @@ def build_compose_dict(
             str(node_port),
             "--seed",
             str(matrix.seed),
+            "--wait-timeout",
+            str(float(wait_timeout)),
+            "--rpc-timeout",
+            str(float(rpc_timeout)),
         ]
+        if max_workers is not None:
+            node_cmd.extend(["--max-workers", str(int(max_workers))])
+        if churn_mode:
+            node_cmd.append("--churn-mode")
         if payload_bytes is not None:
             node_cmd.extend(["--payload-bytes", str(int(payload_bytes))])
         if scalar_values is not None:
@@ -74,6 +87,10 @@ def build_compose_dict(
             str(rounds),
             "--port",
             str(node_port),
+            "--ready-timeout",
+            str(float(ready_timeout)),
+            "--rpc-timeout",
+            str(float(rpc_timeout)),
             "--output",
             output_ledger,
         ],
@@ -100,6 +117,11 @@ def write_compose_file(
     node_port: int = 50051,
     payload_bytes: int | None = None,
     scalar_values: Sequence[float] | None = None,
+    wait_timeout: float = 30.0,
+    rpc_timeout: float = 60.0,
+    ready_timeout: float = 60.0,
+    max_workers: int | None = None,
+    churn_mode: bool = False,
 ) -> Path:
     """Generates and writes a docker-compose YAML file from a matrix file."""
     rel_posix = Path(matrix_path).as_posix()
@@ -115,6 +137,11 @@ def write_compose_file(
         node_port=node_port,
         payload_bytes=payload_bytes,
         scalar_values=scalar_values,
+        wait_timeout=wait_timeout,
+        rpc_timeout=rpc_timeout,
+        ready_timeout=ready_timeout,
+        max_workers=max_workers,
+        churn_mode=churn_mode,
     )
     dest = Path(dest_path)
     with open(dest, "w", encoding="utf-8") as f:

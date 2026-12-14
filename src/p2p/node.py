@@ -18,6 +18,7 @@ from src.p2p.p2p_pb2 import (
     PeerMessage,
     ProtoChurnEvent,
     ProtoLedgerEntry,
+    ProtoRejectedEvent,
     ReadyRequest,
     ReadyResponse,
     StartRoundRequest,
@@ -106,10 +107,22 @@ class _PeerServicer(PeerNodeServiceServicer):
             )
             for ev in self._node.ledger.churn_events
         ]
+        rejected_events = [
+            ProtoRejectedEvent(
+                round_id=ev.round_id,
+                sender=ev.sender,
+                receiver=ev.receiver,
+                reason=ev.reason,
+                num_bytes=ev.num_bytes,
+                sha256=ev.sha256,
+            )
+            for ev in self._node.ledger.rejected_events
+        ]
         return LedgerResponse(
             node_id=self._node.node_id,
             entries=entries,
             churn_events=churn_events,
+            rejected_events=rejected_events,
         )
 
     def GetState(
@@ -144,7 +157,8 @@ class PeerNode:
         churn_mode: bool = False,
         wait_timeout: float = 30.0,
         accept_unexpected_neighbors: bool = False,
-        max_workers: int = 16,
+        allow_duplicates: bool = False,
+        max_workers: int | None = None,
         rpc_timeout: float = 60.0,
         max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
     ) -> None:
@@ -167,7 +181,12 @@ class PeerNode:
         self.churn_mode: bool = bool(churn_mode)
         self.wait_timeout: float = float(wait_timeout)
         self._accept_unexpected_neighbors: bool = bool(accept_unexpected_neighbors)
-        self._max_workers = max_workers
+        self._allow_duplicates: bool = bool(allow_duplicates)
+        self.max_workers: int = (
+            int(max_workers)
+            if max_workers is not None
+            else max(32, 2 * self.matrix.num_nodes + 8)
+        )
         self.rpc_timeout = float(rpc_timeout)
         self.max_message_bytes = int(max_message_bytes)
 
@@ -181,6 +200,7 @@ class PeerNode:
         self.ledger = MessageLedger()
         self._inbox_cond = threading.Condition()
         self.received_inbox: dict[int, dict[str, bytes]] = {}
+        self._completed_rounds: set[int] = set()
 
         self._server: grpc.Server | None = None
         self.listening_port: int | None = None
@@ -194,7 +214,7 @@ class PeerNode:
     def start(self) -> str:
         """Starts the gRPC PeerNodeService server and marks node ready."""
         self._server = grpc.server(
-            futures.ThreadPoolExecutor(max_workers=self._max_workers),
+            futures.ThreadPoolExecutor(max_workers=self.max_workers),
             options=grpc_message_options(self.max_message_bytes),
         )
         add_PeerNodeServiceServicer_to_server(_PeerServicer(self), self._server)
@@ -265,6 +285,40 @@ class PeerNode:
             round_box = self.received_inbox.get(round_id, {})
             return {k: v for k, v in round_box.items() if k in expected}
 
+    def _send_to_peer(self, receiver: str, round_id: int, raw_payload: bytes) -> str | None:
+        peer_addr = self.address_book.get(receiver)
+        if not peer_addr:
+            return f"Missing address for peer '{receiver}'."
+
+        outgoing_bytes = self.policy.before_send(
+            self.node_id, receiver, round_id, raw_payload
+        )
+        self.ledger.record(
+            round_id=round_id,
+            sender=self.node_id,
+            receiver=receiver,
+            payload_bytes=outgoing_bytes,
+            direction="sent",
+        )
+
+        with grpc.insecure_channel(
+            peer_addr,
+            options=grpc_message_options(self.max_message_bytes),
+        ) as channel:
+            stub = PeerNodeServiceStub(channel)
+            ack = stub.DeliverMessage(
+                PeerMessage(
+                    sender=self.node_id,
+                    receiver=receiver,
+                    round_id=round_id,
+                    payload_bytes=outgoing_bytes,
+                ),
+                timeout=self.rpc_timeout,
+            )
+        if not ack.accepted:
+            return f"Peer '{receiver}' rejected message in round {round_id}."
+        return None
+
     def on_start_round(self, round_id: int) -> StartRoundResponse:
         """Executes send phase, waits for all in-neighbors for round_id, and updates state."""
         if self.state_handler is not None:
@@ -274,48 +328,22 @@ class PeerNode:
 
         if round_id not in self._silent_rounds:
             targets = self._targets_for_round()
-            for receiver in targets:
-                peer_addr = self.address_book.get(receiver)
-                if not peer_addr:
-                    return StartRoundResponse(
-                        success=False,
-                        node_id=self.node_id,
-                        round_id=round_id,
-                        message=f"Missing address for peer '{receiver}'.",
-                    )
-
-                outgoing_bytes = self.policy.before_send(
-                    self.node_id, receiver, round_id, raw_payload
-                )
-                self.ledger.record(
-                    round_id=round_id,
-                    sender=self.node_id,
-                    receiver=receiver,
-                    payload_bytes=outgoing_bytes,
-                    direction="sent",
-                )
-
-                with grpc.insecure_channel(
-                    peer_addr,
-                    options=grpc_message_options(self.max_message_bytes),
-                ) as channel:
-                    stub = PeerNodeServiceStub(channel)
-                    ack = stub.DeliverMessage(
-                        PeerMessage(
-                            sender=self.node_id,
-                            receiver=receiver,
-                            round_id=round_id,
-                            payload_bytes=outgoing_bytes,
-                        ),
-                        timeout=self.rpc_timeout,
-                    )
-                if not ack.accepted:
-                    return StartRoundResponse(
-                        success=False,
-                        node_id=self.node_id,
-                        round_id=round_id,
-                        message=f"Peer '{receiver}' rejected message in round {round_id}.",
-                    )
+            if targets:
+                pool_size = min(len(targets), self.max_workers)
+                with futures.ThreadPoolExecutor(max_workers=pool_size) as executor:
+                    futs = [
+                        executor.submit(self._send_to_peer, receiver, round_id, raw_payload)
+                        for receiver in targets
+                    ]
+                    for fut in futures.as_completed(futs):
+                        err_msg = fut.result()
+                        if err_msg is not None:
+                            return StartRoundResponse(
+                                success=False,
+                                node_id=self.node_id,
+                                round_id=round_id,
+                                message=err_msg,
+                            )
 
         try:
             received = self.wait_for_round_messages(round_id)
@@ -326,6 +354,9 @@ class PeerNode:
                 round_id=round_id,
                 message=f"TIMEOUT: {err}",
             )
+
+        with self._inbox_cond:
+            self._completed_rounds.add(round_id)
 
         if self.state_handler is not None:
             self.state_handler.aggregate(round_id, received)
@@ -338,7 +369,7 @@ class PeerNode:
         )
 
     def on_deliver_message(self, request: PeerMessage) -> DeliverAck:
-        """Receives opaque bytes from a peer and buffers them strictly under request.round_id."""
+        """Receives opaque bytes, rejecting late or duplicate deliveries in the ledger."""
         incoming_bytes = self.policy.before_receive(
             request.sender,
             request.receiver,
@@ -346,7 +377,35 @@ class PeerNode:
             bytes(request.payload_bytes),
         )
         with self._inbox_cond:
+            if request.round_id in self._completed_rounds:
+                self.ledger.record_rejected(
+                    round_id=request.round_id,
+                    sender=request.sender,
+                    receiver=request.receiver,
+                    reason="late",
+                    payload_bytes=incoming_bytes,
+                )
+                return DeliverAck(
+                    accepted=False,
+                    num_bytes=len(incoming_bytes),
+                    sha256=sha256_bytes(incoming_bytes),
+                )
+
             round_box = self.received_inbox.setdefault(request.round_id, {})
+            if not self._allow_duplicates and request.sender in round_box:
+                self.ledger.record_rejected(
+                    round_id=request.round_id,
+                    sender=request.sender,
+                    receiver=request.receiver,
+                    reason="duplicate",
+                    payload_bytes=incoming_bytes,
+                )
+                return DeliverAck(
+                    accepted=False,
+                    num_bytes=len(incoming_bytes),
+                    sha256=sha256_bytes(incoming_bytes),
+                )
+
             round_box[request.sender] = incoming_bytes
             self._inbox_cond.notify_all()
 

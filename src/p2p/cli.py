@@ -74,6 +74,10 @@ def _cmd_node(args: argparse.Namespace) -> None:
         seed=args.seed,
         payload_bytes=args.payload_bytes,
         state_handler=state_handler,
+        wait_timeout=args.wait_timeout,
+        rpc_timeout=args.rpc_timeout,
+        max_workers=args.max_workers,
+        churn_mode=args.churn_mode,
     )
     node.start()
 
@@ -104,7 +108,16 @@ def _cmd_harness(args: argparse.Namespace) -> None:
     assert_edge_confinement(ledger, matrix)
 
     out_path = ledger.save_json(args.output)
-    print(format_ledger_table(ledger))
+    rows = ledger.merged_round_rows()
+    if len(rows) <= 32:
+        print(format_ledger_table(ledger))
+    else:
+        print(
+            f"Ledger summary: {len(rows)} directed edges, "
+            f"{sum(r['num_bytes'] for r in rows)} total bytes, "
+            f"all_hash_match={all(r['hash_match'] for r in rows)}, "
+            f"rejected={len(ledger.rejected_events)}, churn={len(ledger.churn_events)}"
+        )
     for r_id, secs in sorted(harness.round_durations.items()):
         print(f"Round {r_id} duration: {secs:.4f}s")
 
@@ -155,6 +168,11 @@ def _cmd_gen_compose(args: argparse.Namespace) -> None:
         node_port=args.port,
         payload_bytes=args.payload_bytes,
         scalar_values=scalar_vals,
+        wait_timeout=args.wait_timeout,
+        rpc_timeout=args.rpc_timeout,
+        ready_timeout=args.ready_timeout,
+        max_workers=args.max_workers,
+        churn_mode=args.churn_mode,
     )
     print(f"Wrote docker-compose for {matrix.num_nodes} nodes to {dest}")
 
@@ -171,6 +189,10 @@ def main() -> None:
     p_node.add_argument("--seed", type=int, default=42)
     p_node.add_argument("--payload-bytes", type=int, default=None)
     p_node.add_argument("--scalar-init", type=float, default=None)
+    p_node.add_argument("--wait-timeout", type=float, default=30.0)
+    p_node.add_argument("--rpc-timeout", type=float, default=60.0)
+    p_node.add_argument("--max-workers", type=int, default=None)
+    p_node.add_argument("--churn-mode", action="store_true")
     p_node.add_argument("--peers-json", default=None)
     p_node.set_defaults(func=_cmd_node)
 
@@ -201,6 +223,11 @@ def main() -> None:
     p_gen_c.add_argument("--port", type=int, default=50051)
     p_gen_c.add_argument("--payload-bytes", type=int, default=None)
     p_gen_c.add_argument("--scalar-init", default=None, help="Comma-separated initial floats")
+    p_gen_c.add_argument("--wait-timeout", type=float, default=30.0)
+    p_gen_c.add_argument("--rpc-timeout", type=float, default=60.0)
+    p_gen_c.add_argument("--ready-timeout", type=float, default=60.0)
+    p_gen_c.add_argument("--max-workers", type=int, default=None)
+    p_gen_c.add_argument("--churn-mode", action="store_true")
     p_gen_c.add_argument("--output", default="docker-compose.yml")
     p_gen_c.set_defaults(func=_cmd_gen_compose)
 

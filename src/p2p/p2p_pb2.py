@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x11src/p2p/p2p.proto\x12\x03p2p\"\x0e\n\x0cReadyRequest\"/\n\rReadyResponse\x12\r\n\x05ready\x18\x01 \x01(\x08\x12\x0f\n\x07node_id\x18\x02 \x01(\t\"%\n\x11StartRoundRequest\x12\x10\n\x08round_id\x18\x01 \x01(\x05\"Y\n\x12StartRoundResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x0f\n\x07node_id\x18\x02 \x01(\t\x12\x10\n\x08round_id\x18\x03 \x01(\x05\x12\x0f\n\x07message\x18\x04 \x01(\t\"X\n\x0bPeerMessage\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x10\n\x08round_id\x18\x03 \x01(\x05\x12\x15\n\rpayload_bytes\x18\x04 \x01(\x0c\"A\n\nDeliverAck\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x11\n\tnum_bytes\x18\x02 \x01(\x05\x12\x0e\n\x06sha256\x18\x03 \x01(\t\"\x0f\n\rLedgerRequest\"|\n\x10ProtoLedgerEntry\x12\x10\n\x08round_id\x18\x01 \x01(\x05\x12\x0e\n\x06sender\x18\x02 \x01(\t\x12\x10\n\x08receiver\x18\x03 \x01(\t\x12\x11\n\tnum_bytes\x18\x04 \x01(\x05\x12\x0e\n\x06sha256\x18\x05 \x01(\t\x12\x11\n\tdirection\x18\x06 \x01(\t\"h\n\x0fProtoChurnEvent\x12\x10\n\x08round_id\x18\x01 \x01(\x05\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x17\n\x0fmissing_senders\x18\x03 \x03(\t\x12\x18\n\x10received_senders\x18\x04 \x03(\t\"u\n\x0eLedgerResponse\x12\x0f\n\x07node_id\x18\x01 \x01(\t\x12&\n\x07\x65ntries\x18\x02 \x03(\x0b\x32\x15.p2p.ProtoLedgerEntry\x12*\n\x0c\x63hurn_events\x18\x03 \x03(\x0b\x32\x14.p2p.ProtoChurnEvent\"\x0e\n\x0cStateRequest\"5\n\rStateResponse\x12\x0f\n\x07node_id\x18\x01 \x01(\t\x12\x13\n\x0bstate_bytes\x18\x02 \x01(\x0c\x32\x9e\x02\n\x0fPeerNodeService\x12.\n\x05Ready\x12\x11.p2p.ReadyRequest\x1a\x12.p2p.ReadyResponse\x12=\n\nStartRound\x12\x16.p2p.StartRoundRequest\x1a\x17.p2p.StartRoundResponse\x12\x33\n\x0e\x44\x65liverMessage\x12\x10.p2p.PeerMessage\x1a\x0f.p2p.DeliverAck\x12\x34\n\tGetLedger\x12\x12.p2p.LedgerRequest\x1a\x13.p2p.LedgerResponse\x12\x31\n\x08GetState\x12\x11.p2p.StateRequest\x1a\x12.p2p.StateResponseb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x11src/p2p/p2p.proto\x12\x03p2p\"\x0e\n\x0cReadyRequest\"/\n\rReadyResponse\x12\r\n\x05ready\x18\x01 \x01(\x08\x12\x0f\n\x07node_id\x18\x02 \x01(\t\"%\n\x11StartRoundRequest\x12\x10\n\x08round_id\x18\x01 \x01(\x05\"Y\n\x12StartRoundResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x0f\n\x07node_id\x18\x02 \x01(\t\x12\x10\n\x08round_id\x18\x03 \x01(\x05\x12\x0f\n\x07message\x18\x04 \x01(\t\"X\n\x0bPeerMessage\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x10\n\x08round_id\x18\x03 \x01(\x05\x12\x15\n\rpayload_bytes\x18\x04 \x01(\x0c\"A\n\nDeliverAck\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x11\n\tnum_bytes\x18\x02 \x01(\x05\x12\x0e\n\x06sha256\x18\x03 \x01(\t\"\x0f\n\rLedgerRequest\"|\n\x10ProtoLedgerEntry\x12\x10\n\x08round_id\x18\x01 \x01(\x05\x12\x0e\n\x06sender\x18\x02 \x01(\t\x12\x10\n\x08receiver\x18\x03 \x01(\t\x12\x11\n\tnum_bytes\x18\x04 \x01(\x05\x12\x0e\n\x06sha256\x18\x05 \x01(\t\x12\x11\n\tdirection\x18\x06 \x01(\t\"h\n\x0fProtoChurnEvent\x12\x10\n\x08round_id\x18\x01 \x01(\x05\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x17\n\x0fmissing_senders\x18\x03 \x03(\t\x12\x18\n\x10received_senders\x18\x04 \x03(\t\"{\n\x12ProtoRejectedEvent\x12\x10\n\x08round_id\x18\x01 \x01(\x05\x12\x0e\n\x06sender\x18\x02 \x01(\t\x12\x10\n\x08receiver\x18\x03 \x01(\t\x12\x0e\n\x06reason\x18\x04 \x01(\t\x12\x11\n\tnum_bytes\x18\x05 \x01(\x05\x12\x0e\n\x06sha256\x18\x06 \x01(\t\"\xa7\x01\n\x0eLedgerResponse\x12\x0f\n\x07node_id\x18\x01 \x01(\t\x12&\n\x07\x65ntries\x18\x02 \x03(\x0b\x32\x15.p2p.ProtoLedgerEntry\x12*\n\x0c\x63hurn_events\x18\x03 \x03(\x0b\x32\x14.p2p.ProtoChurnEvent\x12\x30\n\x0frejected_events\x18\x04 \x03(\x0b\x32\x17.p2p.ProtoRejectedEvent\"\x0e\n\x0cStateRequest\"5\n\rStateResponse\x12\x0f\n\x07node_id\x18\x01 \x01(\t\x12\x13\n\x0bstate_bytes\x18\x02 \x01(\x0c\x32\x9e\x02\n\x0fPeerNodeService\x12.\n\x05Ready\x12\x11.p2p.ReadyRequest\x1a\x12.p2p.ReadyResponse\x12=\n\nStartRound\x12\x16.p2p.StartRoundRequest\x1a\x17.p2p.StartRoundResponse\x12\x33\n\x0e\x44\x65liverMessage\x12\x10.p2p.PeerMessage\x1a\x0f.p2p.DeliverAck\x12\x34\n\tGetLedger\x12\x12.p2p.LedgerRequest\x1a\x13.p2p.LedgerResponse\x12\x31\n\x08GetState\x12\x11.p2p.StateRequest\x1a\x12.p2p.StateResponseb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -49,12 +49,14 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_PROTOLEDGERENTRY']._serialized_end=519
   _globals['_PROTOCHURNEVENT']._serialized_start=521
   _globals['_PROTOCHURNEVENT']._serialized_end=625
-  _globals['_LEDGERRESPONSE']._serialized_start=627
-  _globals['_LEDGERRESPONSE']._serialized_end=744
-  _globals['_STATEREQUEST']._serialized_start=746
-  _globals['_STATEREQUEST']._serialized_end=760
-  _globals['_STATERESPONSE']._serialized_start=762
-  _globals['_STATERESPONSE']._serialized_end=815
-  _globals['_PEERNODESERVICE']._serialized_start=818
-  _globals['_PEERNODESERVICE']._serialized_end=1104
+  _globals['_PROTOREJECTEDEVENT']._serialized_start=627
+  _globals['_PROTOREJECTEDEVENT']._serialized_end=750
+  _globals['_LEDGERRESPONSE']._serialized_start=753
+  _globals['_LEDGERRESPONSE']._serialized_end=920
+  _globals['_STATEREQUEST']._serialized_start=922
+  _globals['_STATEREQUEST']._serialized_end=936
+  _globals['_STATERESPONSE']._serialized_start=938
+  _globals['_STATERESPONSE']._serialized_end=991
+  _globals['_PEERNODESERVICE']._serialized_start=994
+  _globals['_PEERNODESERVICE']._serialized_end=1280
 # @@protoc_insertion_point(module_scope)

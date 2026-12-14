@@ -59,10 +59,20 @@ message ProtoChurnEvent {
   repeated string received_senders = 4;
 }
 
+message ProtoRejectedEvent {
+  int32 round_id = 1;
+  string sender = 2;
+  string receiver = 3;
+  string reason = 4;
+  int32 num_bytes = 5;
+  string sha256 = 6;
+}
+
 message LedgerResponse {
   string node_id = 1;
   repeated ProtoLedgerEntry entries = 2;
   repeated ProtoChurnEvent churn_events = 3;
+  repeated ProtoRejectedEvent rejected_events = 4;
 }
 
 message StateRequest {}
