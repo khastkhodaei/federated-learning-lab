@@ -106,9 +106,16 @@ class RoundHarness:
             }
             for fut in futures.as_completed(fut_to_nid):
                 nid = fut_to_nid[fut]
-                resp = fut.result()
+                try:
+                    resp = fut.result()
+                except grpc.RpcError as err:
+                    code = err.code().name if hasattr(err, "code") else "RPC_ERROR"
+                    errors.append(
+                        f"node {nid} unreachable in round {round_id}: {code}"
+                    )
+                    continue
                 if not resp.success:
-                    errors.append(f"{nid}: {resp.message}")
+                    errors.append(f"node {nid} failed in round {round_id}: {resp.message}")
         if errors:
             joined = "; ".join(sorted(errors))
             if any("TIMEOUT:" in err for err in errors):

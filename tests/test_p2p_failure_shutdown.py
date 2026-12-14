@@ -191,3 +191,27 @@ def test_idle_timeout_paused_during_long_round() -> None:
     finally:
         for node in nodes.values():
             node.stop(grace=0.0)
+
+
+def test_harness_error_names_dead_node_and_round() -> None:
+    """When a node dies before round 2, harness error message must name the node id and round."""
+    matrix, nodes, address_book, waiters = _spin_up_cluster()
+    try:
+        harness = RoundHarness(matrix=matrix, address_book=address_book, rpc_timeout=2.0)
+        harness.wait_until_ready(timeout=5.0)
+        harness.run_rounds(rounds=1, start_round=1)
+
+        nodes["n2"].stop(grace=0.0)
+        waiters["n2"].join(timeout=2.0)
+
+        with pytest.raises((RuntimeError, TimeoutError)) as exc_info:
+            harness.run_rounds(rounds=1, start_round=2)
+
+        msg = str(exc_info.value).lower()
+        assert "n2" in msg, f"Expected dead node 'n2' in error message, got: {exc_info.value}"
+        assert "round 2" in msg, f"Expected 'round 2' in error message, got: {exc_info.value}"
+    finally:
+        for node in nodes.values():
+            node.stop(grace=0.0)
+        for t in waiters.values():
+            t.join(timeout=2.0)
