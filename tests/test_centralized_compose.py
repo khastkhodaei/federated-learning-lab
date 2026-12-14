@@ -8,7 +8,7 @@ from src.server.compose import build_centralized_compose_dict, write_centralized
 
 
 def test_centralized_compose_star_isolation_and_advertise_host(tmp_path: Path) -> None:
-    """Compose spec must give each client --advertise-host, --server server:50051, and zero peer addresses."""
+    """Default compose must isolate every client on its own internal bridge network."""
     dest = write_centralized_compose_file(
         dest_path=tmp_path / "compose_central.yml",
         num_clients=4,
@@ -18,22 +18,24 @@ def test_centralized_compose_star_isolation_and_advertise_host(tmp_path: Path) -
     )
     data = yaml.safe_load(dest.read_text(encoding="utf-8"))
     services = data["services"]
-    assert "server" in services
     assert set(services.keys()) == {"server", "client_0", "client_1", "client_2", "client_3"}
-    assert "central_net" in data["networks"]
+    assert set(data["networks"].keys()) == {"star_net_0", "star_net_1", "star_net_2", "star_net_3"}
 
     srv = services["server"]
     assert srv["init"] is True
     assert srv["restart"] == "no"
+    assert srv["networks"] == ["star_net_0", "star_net_1", "star_net_2", "star_net_3"]
     assert "--no-ml" in srv["command"]
     assert "--host" in srv["command"] and "0.0.0.0" in srv["command"]
 
     for i in range(4):
         cid = f"client_{i}"
+        net = f"star_net_{i}"
+        assert data["networks"][net] == {"driver": "bridge", "internal": True}
         cli = services[cid]
         assert cli["init"] is True
         assert cli["restart"] == "no"
-        assert cli["networks"] == ["central_net"]
+        assert cli["networks"] == [net]
         cmd = " ".join(str(x) for x in cli["command"])
         assert "--server server:50051" in cmd
         assert "--host 0.0.0.0" in cmd
@@ -41,3 +43,12 @@ def test_centralized_compose_star_isolation_and_advertise_host(tmp_path: Path) -
         for j in range(4):
             if j != i:
                 assert f"client_{j}" not in cmd
+
+
+def test_centralized_compose_shared_bridge_opt_out() -> None:
+    """Explicit isolate_clients=False uses shared central_net (negative comparison baseline)."""
+    data = build_centralized_compose_dict(num_clients=2, isolate_clients=False)
+    assert list(data["networks"].keys()) == ["central_net"]
+    assert data["services"]["server"]["networks"] == ["central_net"]
+    assert data["services"]["client_0"]["networks"] == ["central_net"]
+    assert data["services"]["client_1"]["networks"] == ["central_net"]

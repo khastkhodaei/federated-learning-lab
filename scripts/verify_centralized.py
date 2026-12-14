@@ -29,6 +29,7 @@ CENTRALIZED_PYTEST_FILES = [
     "tests/test_centralized_ledger.py",
     "tests/test_centralized_lifecycle.py",
     "tests/test_centralized_compose.py",
+    "tests/test_centralized_network_isolation.py",
     "tests/test_grpc_integration.py",
     "tests/test_server_lifecycle.py",
     "tests/test_server_service.py",
@@ -128,12 +129,15 @@ def _wait_for_server_log(container_name: str, substring: str, timeout: float = 4
 
 def _live_container_network(container_name: str, cmds: list[str]) -> str:
     proc = _run_cmd(
-        ["docker", "inspect", "-f", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}", container_name],
+        ["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", container_name],
         cmds,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"docker inspect failed for {container_name}: {proc.stderr}")
-    return proc.stdout.strip()
+    nets = list(json.loads(proc.stdout).keys())
+    if not nets:
+        raise RuntimeError(f"Container {container_name} has no attached networks.")
+    return nets[0]
 
 
 def check_a_docker_build() -> CheckResult:
@@ -314,6 +318,42 @@ def check_e_large_payloads_docker() -> CheckResult:
 
 def check_f_docker_network_and_isolation_audit() -> CheckResult:
     cmds: list[str] = []
+
+    # f1: Negative contrast on unsegmented shared bridge (proves bridge_icc allows client->client TCP)
+    shared_dir = WORK_DIR / "iso_shared_baseline"
+    if shared_dir.exists():
+        shutil.rmtree(shared_dir)
+    shared_dir.mkdir(parents=True, exist_ok=True)
+    compose_shared = shared_dir / "compose_shared.yml"
+    write_centralized_compose_file(
+        dest_path=compose_shared,
+        num_clients=2,
+        rounds=20,
+        payload_bytes=1024 * 1024,
+        idle_timeout=30.0,
+        ledger_host_dir="./reports/verify_centralized/iso_shared_baseline",
+        depends_on_server=True,
+        isolate_clients=False,
+    )
+    try:
+        _run_cmd([*_compose_base(compose_shared), "up", "-d"], cmds)
+        _wait_for_server_log("central_server", "All 2 clients connected", timeout=30.0)
+        shared_probe = _run_cmd(
+            [
+                "docker",
+                "exec",
+                "central_client_0",
+                "python",
+                "-c",
+                "import socket; s=socket.create_connection(('client_1', 50051), timeout=2); s.close(); print('REACHABLE')",
+            ],
+            cmds,
+        )
+        shared_bridge_leaks = shared_probe.returncode == 0 and "REACHABLE" in shared_probe.stdout
+    finally:
+        _compose_down(compose_shared, cmds)
+
+    # f2: Enforced per-client internal bridge Star networks (blocks client_0 -> client_1 DNS + IP TCP)
     run_dir = WORK_DIR / "iso_audit"
     if run_dir.exists():
         shutil.rmtree(run_dir)
@@ -322,20 +362,63 @@ def check_f_docker_network_and_isolation_audit() -> CheckResult:
     write_centralized_compose_file(
         dest_path=compose_file,
         num_clients=4,
-        rounds=4,
-        payload_bytes=1024 * 1024,
+        rounds=8,
+        payload_bytes=2 * 1024 * 1024,
         ledger_host_dir="./reports/verify_centralized/iso_audit",
         depends_on_server=True,
+        isolate_clients=True,
     )
     try:
         _run_cmd([*_compose_base(compose_file), "up", "-d"], cmds)
         _wait_for_server_log("central_server", "All 4 clients connected", timeout=30.0)
 
-        net_name = _live_container_network("central_server", cmds)
-        net_proc = _run_cmd(["docker", "network", "inspect", net_name], cmds)
-        net_data = json.loads(net_proc.stdout)[0]
-        attached = sorted(c["Name"] for c in net_data.get("Containers", {}).values())
-        bridge_icc = net_data.get("Options", {}).get("com.docker.network.bridge.enable_icc", "default(true)")
+        all_internal = True
+        per_net_isolated = True
+        for i in range(4):
+            net_name = f"central_verify_star_net_{i}"
+            net_proc = _run_cmd(["docker", "network", "inspect", net_name], cmds)
+            net_data = json.loads(net_proc.stdout)[0]
+            if not net_data.get("Internal", False):
+                all_internal = False
+            attached = sorted(c["Name"] for c in net_data.get("Containers", {}).values())
+            if attached != sorted([f"central_client_{i}", "central_server"]):
+                per_net_isolated = False
+
+        c1_ip = _run_cmd(
+            [
+                "docker",
+                "inspect",
+                "-f",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                "central_client_1",
+            ],
+            cmds,
+        ).stdout.strip()
+
+        dns_probe = _run_cmd(
+            [
+                "docker",
+                "exec",
+                "central_client_0",
+                "python",
+                "-c",
+                "import socket; socket.create_connection(('client_1', 50051), timeout=2)",
+            ],
+            cmds,
+        )
+        ip_probe = _run_cmd(
+            [
+                "docker",
+                "exec",
+                "central_client_0",
+                "python",
+                "-c",
+                f"import socket; socket.create_connection(({c1_ip!r}, 50051), timeout=2)",
+            ],
+            cmds,
+        )
+        dns_blocked = dns_probe.returncode != 0
+        ip_blocked = ip_probe.returncode != 0
 
         client_cmds_star_only = True
         for i in range(4):
@@ -356,19 +439,23 @@ def check_f_docker_network_and_isolation_audit() -> CheckResult:
         merged = _merge_ledgers(run_dir, 4)
         allowed = {f"client_{i}" for i in range(4)}
         edge_errs = verify_star_edges(merged, allowed_clients=allowed)
-        expected_containers = ["central_client_0", "central_client_1", "central_client_2", "central_client_3", "central_server"]
         ok = (
-            attached == expected_containers
+            shared_bridge_leaks
+            and all_internal
+            and per_net_isolated
+            and dns_blocked
+            and ip_blocked
             and client_cmds_star_only
             and srv_rc == 0
             and not edge_errs
         )
         detail = (
-            f"network={net_name} (bridge_icc={bridge_icc}), attached={attached}, "
-            f"client_cmds_star_only={client_cmds_star_only}, ledger_edges_ok={not edge_errs}, "
-            f"note='shared bridge allows L3 reachability unless segmented; app config + Star ledger enforce Star-only RPCs'"
+            f"shared_bridge_leaked={shared_bridge_leaks}, segmented_internal={all_internal}, "
+            f"per_client_subnets_strict={per_net_isolated}, dns_blocked={dns_blocked}, "
+            f"raw_ip_tcp_blocked={ip_blocked} (target={c1_ip}:50051), "
+            f"client_cmds_star_only={client_cmds_star_only}, ledger_edges_ok={not edge_errs}"
         )
-        return CheckResult("f. Docker network & Star isolation audit", "PASS" if ok else "FAIL", detail, cmds)
+        return CheckResult("f. Docker network L3 & Star isolation audit", "PASS" if ok else "FAIL", detail, cmds)
     finally:
         _compose_down(compose_file, cmds)
 
@@ -394,11 +481,11 @@ def check_g_client_failures_and_unresponsive_pause() -> CheckResult:
     try:
         _run_cmd([*_compose_base(compose_1), "up", "-d"], cmds)
         _wait_for_server_log("central_server", "Comm round 1/6", timeout=45.0)
-        net_name = _live_container_network("central_server", cmds)
+        c3_net_name = _live_container_network("central_client_3", cmds)
 
         _run_cmd(["docker", "kill", "central_client_2"], cmds)
         _run_cmd(["docker", "stop", "-t", "3", "central_client_1"], cmds)
-        _run_cmd(["docker", "network", "disconnect", net_name, "central_client_3"], cmds)
+        _run_cmd(["docker", "network", "disconnect", c3_net_name, "central_client_3"], cmds)
 
         wait_proc = _run_cmd(["docker", "wait", "central_server"], cmds, timeout=90.0)
         srv_rc_1 = int(wait_proc.stdout.strip() or "-1")
@@ -429,8 +516,8 @@ def check_g_client_failures_and_unresponsive_pause() -> CheckResult:
     write_centralized_compose_file(
         dest_path=compose_2,
         num_clients=4,
-        rounds=4,
-        payload_bytes=4 * 1024 * 1024,
+        rounds=8,
+        payload_bytes=8 * 1024 * 1024,
         round_timeout=1.5,
         idle_timeout=120.0,
         ledger_host_dir="./reports/verify_centralized/pause_client",
@@ -439,7 +526,7 @@ def check_g_client_failures_and_unresponsive_pause() -> CheckResult:
     paused = False
     try:
         _run_cmd([*_compose_base(compose_2), "up", "-d"], cmds)
-        _wait_for_server_log("central_server", "Comm round 1/4", timeout=45.0)
+        _wait_for_server_log("central_server", "Comm round 1/8", timeout=45.0)
         _run_cmd(["docker", "pause", "central_client_1"], cmds)
         paused = True
 
@@ -544,7 +631,8 @@ def check_h_server_failures_and_shutdown() -> CheckResult:
     ok = clients_idle_zero and all_grace_zero
     detail = (
         f"kill_server_idle_exit={clients_idle_zero} ({statuses_kill}); "
-        f"graceful_server_and_clients_exit0={all_grace_zero} ({statuses_grace})"
+        f"graceful_server_and_clients_exit0={all_grace_zero} ({statuses_grace}); "
+        f"mid_run_server_restart=NOT_SUPPORTED (documented limitation in docs/backlog.md)"
     )
     return CheckResult("h. Docker server failure (kill+idle exit, graceful SIGTERM)", "PASS" if ok else "FAIL", detail, cmds)
 

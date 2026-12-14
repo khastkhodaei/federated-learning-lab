@@ -26,10 +26,21 @@ def build_centralized_compose_dict(
     ledger_container_dir: str = "/app/ledgers",
     image_name: str = DEFAULT_CENTRALIZED_IMAGE,
     depends_on_server: bool = False,
+    isolate_clients: bool = True,
 ) -> dict[str, Any]:
     """Builds a Docker Compose dictionary for centralized Star infrastructure runs."""
     if num_clients < 1:
         raise ValueError(f"num_clients must be >= 1, got {num_clients}.")
+
+    if isolate_clients:
+        server_networks = [f"star_net_{i}" for i in range(num_clients)]
+        networks_cfg: dict[str, Any] = {
+            f"star_net_{i}": {"driver": "bridge", "internal": True}
+            for i in range(num_clients)
+        }
+    else:
+        server_networks = ["central_net"]
+        networks_cfg = {"central_net": {"driver": "bridge"}}
 
     services: dict[str, Any] = {
         "server": {
@@ -63,13 +74,14 @@ def build_centralized_compose_dict(
                 f"{ledger_container_dir}/server_ledger.json",
             ],
             "volumes": [f"{ledger_host_dir}:{ledger_container_dir}"],
-            "networks": ["central_net"],
+            "networks": server_networks,
         }
     }
 
     client_max_workers = max(5, 8)
     for i in range(num_clients):
         svc_name = f"client_{i}"
+        cli_nets = [f"star_net_{i}"] if isolate_clients else ["central_net"]
         svc_cfg: dict[str, Any] = {
             "image": image_name,
             "container_name": f"central_{svc_name}",
@@ -103,7 +115,7 @@ def build_centralized_compose_dict(
                 f"{ledger_container_dir}/{svc_name}_ledger.json",
             ],
             "volumes": [f"{ledger_host_dir}:{ledger_container_dir}"],
-            "networks": ["central_net"],
+            "networks": cli_nets,
         }
         if depends_on_server:
             svc_cfg["depends_on"] = ["server"]
@@ -111,9 +123,7 @@ def build_centralized_compose_dict(
 
     return {
         "services": services,
-        "networks": {
-            "central_net": {"driver": "bridge"},
-        },
+        "networks": networks_cfg,
     }
 
 
@@ -134,6 +144,7 @@ def write_centralized_compose_file(
     ledger_container_dir: str = "/app/ledgers",
     image_name: str = DEFAULT_CENTRALIZED_IMAGE,
     depends_on_server: bool = False,
+    isolate_clients: bool = True,
 ) -> Path:
     """Writes a centralized Star Docker Compose YAML file to disk."""
     compose_data = build_centralized_compose_dict(
@@ -152,6 +163,7 @@ def write_centralized_compose_file(
         ledger_container_dir=ledger_container_dir,
         image_name=image_name,
         depends_on_server=depends_on_server,
+        isolate_clients=isolate_clients,
     )
     dest = Path(dest_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
