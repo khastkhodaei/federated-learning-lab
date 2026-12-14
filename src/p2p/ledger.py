@@ -1,5 +1,6 @@
 """Thread-safe message ledger and SHA-256 accounting for P2P rounds."""
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -38,12 +39,31 @@ class LedgerEntry:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class ChurnEvent:
+    """Records a round where a node continued in churn mode despite missing senders."""
+
+    round_id: int
+    receiver: str
+    missing_senders: tuple[str, ...]
+    received_senders: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "round_id": self.round_id,
+            "receiver": self.receiver,
+            "missing_senders": list(self.missing_senders),
+            "received_senders": list(self.received_senders),
+        }
+
+
 class MessageLedger:
     """Thread-safe append-only ledger of P2P message transfers."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._entries: list[LedgerEntry] = []
+        self._churn_events: list[ChurnEvent] = []
 
     def record(
         self,
@@ -71,10 +91,36 @@ class MessageLedger:
         with self._lock:
             self._entries.extend(entries)
 
+    def record_churn(
+        self,
+        round_id: int,
+        receiver: str,
+        missing_senders: Sequence[str],
+        received_senders: Sequence[str],
+    ) -> ChurnEvent:
+        event = ChurnEvent(
+            round_id=int(round_id),
+            receiver=str(receiver),
+            missing_senders=tuple(sorted(str(s) for s in missing_senders)),
+            received_senders=tuple(sorted(str(s) for s in received_senders)),
+        )
+        with self._lock:
+            self._churn_events.append(event)
+        return event
+
+    def extend_churn_events(self, events: Sequence[ChurnEvent]) -> None:
+        with self._lock:
+            self._churn_events.extend(events)
+
     @property
     def entries(self) -> list[LedgerEntry]:
         with self._lock:
             return list(self._entries)
+
+    @property
+    def churn_events(self) -> list[ChurnEvent]:
+        with self._lock:
+            return list(self._churn_events)
 
     def canonical_rows(self) -> list[tuple[int, str, str, str, int, str]]:
         """Returns deterministically sorted rows across all recorded entries."""
@@ -125,6 +171,10 @@ class MessageLedger:
             "entries": [
                 e.to_dict()
                 for e in sorted(self.entries, key=lambda x: x.canonical_tuple())
+            ],
+            "churn_events": [
+                ev.to_dict()
+                for ev in sorted(self.churn_events, key=lambda x: (x.round_id, x.receiver))
             ],
             "summary_table": self.merged_round_rows(),
         }

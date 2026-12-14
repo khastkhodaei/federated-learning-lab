@@ -7,6 +7,7 @@ service PeerNodeService {
   rpc StartRound (StartRoundRequest) returns (StartRoundResponse);
   rpc DeliverMessage (PeerMessage) returns (DeliverAck);
   rpc GetLedger (LedgerRequest) returns (LedgerResponse);
+  rpc GetState (StateRequest) returns (StateResponse);
 }
 
 message ReadyRequest {}
@@ -51,7 +52,22 @@ message ProtoLedgerEntry {
   string direction = 6;
 }
 
+message ProtoChurnEvent {
+  int32 round_id = 1;
+  string receiver = 2;
+  repeated string missing_senders = 3;
+  repeated string received_senders = 4;
+}
+
 message LedgerResponse {
   string node_id = 1;
   repeated ProtoLedgerEntry entries = 2;
+  repeated ProtoChurnEvent churn_events = 3;
+}
+
+message StateRequest {}
+
+message StateResponse {
+  string node_id = 1;
+  bytes state_bytes = 2;
 }

@@ -1,5 +1,6 @@
 """Docker Compose generator launching N isolated gRPC PeerNode containers from a matrix."""
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +16,18 @@ def build_compose_dict(
     node_port: int = 50051,
     output_ledger: str = "/app/reports/p2p/comm_ledger.json",
     payload_bytes: int | None = None,
+    scalar_values: Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """Builds a docker-compose specification with N node services + 1 control harness."""
+    if scalar_values is not None and len(scalar_values) != matrix.num_nodes:
+        raise ValueError(
+            f"scalar_values length ({len(scalar_values)}) must match num_nodes ({matrix.num_nodes})."
+        )
+
     services: dict[str, Any] = {}
     node_service_names: list[str] = []
 
-    for nid in matrix.node_ids:
+    for idx, nid in enumerate(matrix.node_ids):
         svc_name = nid
         node_service_names.append(svc_name)
         node_cmd = [
@@ -41,6 +48,8 @@ def build_compose_dict(
         ]
         if payload_bytes is not None:
             node_cmd.extend(["--payload-bytes", str(int(payload_bytes))])
+        if scalar_values is not None:
+            node_cmd.extend(["--scalar-init", str(float(scalar_values[idx]))])
 
         services[svc_name] = {
             "build": {"context": ".", "dockerfile": "Dockerfile"},
@@ -90,6 +99,7 @@ def write_compose_file(
     rounds: int = 2,
     node_port: int = 50051,
     payload_bytes: int | None = None,
+    scalar_values: Sequence[float] | None = None,
 ) -> Path:
     """Generates and writes a docker-compose YAML file from a matrix file."""
     rel_posix = Path(matrix_path).as_posix()
@@ -104,6 +114,7 @@ def write_compose_file(
         rounds=rounds,
         node_port=node_port,
         payload_bytes=payload_bytes,
+        scalar_values=scalar_values,
     )
     dest = Path(dest_path)
     with open(dest, "w", encoding="utf-8") as f:

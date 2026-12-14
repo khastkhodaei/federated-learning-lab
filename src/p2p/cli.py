@@ -19,6 +19,7 @@ from src.p2p.matrix import (
     save_matrix,
 )
 from src.p2p.node import PeerNode
+from src.p2p.scalar import ScalarAveragingHandler, unpack_float32
 
 logging.basicConfig(
     level=logging.INFO,
@@ -59,6 +60,11 @@ def _cmd_node(args: argparse.Namespace) -> None:
     else:
         address_book = docker_address_book(matrix, args.port)
 
+    state_handler = (
+        ScalarAveragingHandler(initial_value=args.scalar_init)
+        if args.scalar_init is not None
+        else None
+    )
     node = PeerNode(
         node_id=args.node_id,
         matrix=matrix,
@@ -67,6 +73,7 @@ def _cmd_node(args: argparse.Namespace) -> None:
         port=args.port,
         seed=args.seed,
         payload_bytes=args.payload_bytes,
+        state_handler=state_handler,
     )
     node.start()
 
@@ -100,6 +107,16 @@ def _cmd_harness(args: argparse.Namespace) -> None:
     print(format_ledger_table(ledger))
     for r_id, secs in sorted(harness.round_durations.items()):
         print(f"Round {r_id} duration: {secs:.4f}s")
+
+    states = harness.collect_states()
+    if any(len(v) == 4 for v in states.values()):
+        print("\nnode | observed_float32")
+        print("-----------------------")
+        for nid in matrix.node_ids:
+            raw = states.get(nid, b"")
+            val_str = f"{unpack_float32(raw):.6f}" if len(raw) == 4 else "-"
+            print(f"{nid:<4} | {val_str}")
+
     print(f"\nSaved ledger to {out_path}")
 
 
@@ -125,6 +142,11 @@ def _cmd_gen_matrix(args: argparse.Namespace) -> None:
 
 def _cmd_gen_compose(args: argparse.Namespace) -> None:
     matrix = load_matrix(args.matrix)
+    scalar_vals = (
+        [float(x.strip()) for x in args.scalar_init.split(",") if x.strip()]
+        if args.scalar_init
+        else None
+    )
     dest = write_compose_file(
         matrix=matrix,
         matrix_path=args.matrix,
@@ -132,6 +154,7 @@ def _cmd_gen_compose(args: argparse.Namespace) -> None:
         rounds=args.rounds,
         node_port=args.port,
         payload_bytes=args.payload_bytes,
+        scalar_values=scalar_vals,
     )
     print(f"Wrote docker-compose for {matrix.num_nodes} nodes to {dest}")
 
@@ -147,6 +170,7 @@ def main() -> None:
     p_node.add_argument("--port", type=int, default=50051)
     p_node.add_argument("--seed", type=int, default=42)
     p_node.add_argument("--payload-bytes", type=int, default=None)
+    p_node.add_argument("--scalar-init", type=float, default=None)
     p_node.add_argument("--peers-json", default=None)
     p_node.set_defaults(func=_cmd_node)
 
@@ -176,6 +200,7 @@ def main() -> None:
     p_gen_c.add_argument("--rounds", type=int, default=2)
     p_gen_c.add_argument("--port", type=int, default=50051)
     p_gen_c.add_argument("--payload-bytes", type=int, default=None)
+    p_gen_c.add_argument("--scalar-init", default=None, help="Comma-separated initial floats")
     p_gen_c.add_argument("--output", default="docker-compose.yml")
     p_gen_c.set_defaults(func=_cmd_gen_compose)
 

@@ -6,9 +6,14 @@ import time
 
 import grpc
 
-from src.p2p.ledger import LedgerEntry, MessageLedger
+from src.p2p.ledger import ChurnEvent, LedgerEntry, MessageLedger
 from src.p2p.matrix import TopologyMatrix
-from src.p2p.p2p_pb2 import LedgerRequest, ReadyRequest, StartRoundRequest
+from src.p2p.p2p_pb2 import (
+    LedgerRequest,
+    ReadyRequest,
+    StartRoundRequest,
+    StateRequest,
+)
 from src.p2p.p2p_pb2_grpc import PeerNodeServiceStub
 
 
@@ -72,30 +77,41 @@ class RoundHarness:
                 )
             time.sleep(poll_interval)
 
-    def run_rounds(self, rounds: int) -> MessageLedger:
-        """Triggers synchronous rounds 1..rounds and gathers all node ledgers."""
+    def run_rounds(self, rounds: int, start_round: int = 1) -> MessageLedger:
+        """Triggers coarse synchronous rounds start_round..start_round+rounds-1.
+
+        Each node waits for its own matrix in-neighbors and aggregates locally;
+        the harness only waits until every node reports 'round r done'.
+        """
         if rounds < 1:
             raise ValueError(f"rounds must be >= 1, got {rounds}.")
 
         node_ids = list(self.matrix.node_ids)
         self.round_durations = {}
-        for round_id in range(1, rounds + 1):
+        for round_id in range(start_round, start_round + rounds):
             t0 = time.perf_counter()
-            with futures.ThreadPoolExecutor(max_workers=len(node_ids)) as executor:
-                fut_to_nid = {
-                    executor.submit(self._trigger_node_round, nid, round_id): nid
-                    for nid in node_ids
-                }
-                for fut in futures.as_completed(fut_to_nid):
-                    nid = fut_to_nid[fut]
-                    resp = fut.result()
-                    if not resp.success:
-                        raise RuntimeError(
-                            f"Node {nid} failed in round {round_id}: {resp.message}"
-                        )
+            self._run_coarse_round(node_ids, round_id)
             self.round_durations[round_id] = time.perf_counter() - t0
 
         return self.collect_ledger()
+
+    def _run_coarse_round(self, node_ids: list[str], round_id: int) -> None:
+        errors: list[str] = []
+        with futures.ThreadPoolExecutor(max_workers=len(node_ids)) as executor:
+            fut_to_nid = {
+                executor.submit(self._trigger_node_round, nid, round_id): nid
+                for nid in node_ids
+            }
+            for fut in futures.as_completed(fut_to_nid):
+                nid = fut_to_nid[fut]
+                resp = fut.result()
+                if not resp.success:
+                    errors.append(f"{nid}: {resp.message}")
+        if errors:
+            joined = "; ".join(sorted(errors))
+            if any("TIMEOUT:" in err for err in errors):
+                raise TimeoutError(joined)
+            raise RuntimeError(f"Round {round_id} failed: {joined}")
 
     def _trigger_node_round(self, node_id: str, round_id: int):
         addr = self.address_book[node_id]
@@ -104,6 +120,17 @@ class RoundHarness:
             return stub.StartRound(
                 StartRoundRequest(round_id=round_id), timeout=self.rpc_timeout
             )
+
+    def collect_states(self) -> dict[str, bytes]:
+        """Fetches serialized node state bytes from each node after rounds complete."""
+        states: dict[str, bytes] = {}
+        for nid in self.matrix.node_ids:
+            addr = self.address_book[nid]
+            with grpc.insecure_channel(addr) as channel:
+                stub = PeerNodeServiceStub(channel)
+                resp = stub.GetState(StateRequest(), timeout=self.rpc_timeout)
+            states[nid] = bytes(resp.state_bytes)
+        return states
 
     def collect_ledger(self) -> MessageLedger:
         """Fetches ledger metadata (no payload bytes) from every node."""
@@ -125,4 +152,14 @@ class RoundHarness:
                 for e in resp.entries
             ]
             combined.extend_entries(entries)
+            churn_events = [
+                ChurnEvent(
+                    round_id=ev.round_id,
+                    receiver=ev.receiver,
+                    missing_senders=tuple(ev.missing_senders),
+                    received_senders=tuple(ev.received_senders),
+                )
+                for ev in resp.churn_events
+            ]
+            combined.extend_churn_events(churn_events)
         return combined
