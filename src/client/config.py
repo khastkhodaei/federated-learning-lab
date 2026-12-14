@@ -148,6 +148,7 @@ class ClientConfig:
     node_id: str = "client_1"
     server_address: str = "127.0.0.1:50051"
     client_host: str = "127.0.0.1"
+    advertise_host: str | None = None
     client_port: int | None = 0
     algorithm: str = "fedavg"
     model: ModelConfig = field(default_factory=ModelConfig)
@@ -298,6 +299,7 @@ def load_client_config(
         node_id=effective_node_id,
         server_address=str(data.get("server_address", "127.0.0.1:50051")),
         client_host=str(data.get("client_host", "127.0.0.1")),
+        advertise_host=data.get("advertise_host"),
         client_port=data.get("client_port", 0),
         algorithm=algo,
         model=model_cfg,
@@ -660,5 +662,6 @@ def create_client_node(
         device=config.training.device,
         host=config.client_host,
         port=config.client_port,
+        advertise_host=config.advertise_host,
         trainer=trainer_instance,
     )

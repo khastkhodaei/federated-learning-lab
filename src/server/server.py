@@ -1,29 +1,68 @@
+from __future__ import annotations
+
+from concurrent import futures
+from dataclasses import dataclass, field
 import logging
 import os
 import sys
-from concurrent import futures
+from typing import TYPE_CHECKING, Any
 
 # Ensure repository root is on sys.path for direct execution
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 import grpc
-import torch
-from torch import nn
 
-from src.baselines.base import ServerStrategy
+try:
+    import torch
+    from torch import nn
+except ImportError:
+    torch = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+
+if TYPE_CHECKING:
+    from src.baselines.base import ServerStrategy
+
 from src.server.service import FederatedServerServicer
+from src.transport.grpc_options import DEFAULT_MAX_MESSAGE_BYTES, build_grpc_options
+from src.transport.ledger import StarCommLedger, compute_sha256
 from src.transport.federated_pb2 import TrainRequest, TrainResponse
 from src.transport.federated_pb2_grpc import (
     NodeServiceStub,
     add_FederatedServiceServicer_to_server,
 )
-from src.utils.serialization import (
-    bytes_to_vector,
-    load_bytes_into_model,
-    model_to_bytes,
-)
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RoundReport:
+    """Structured per-round outcome summary for centralized star dispatch."""
+
+    round_id: int
+    target_nodes: tuple[str, ...]
+    responded_nodes: tuple[str, ...]
+    failed_nodes: dict[str, str] = field(default_factory=dict)
+    outcome: str = "all_succeeded"
+
+    def summary(self) -> str:
+        failed_desc = ", ".join(
+            f"{nid} ({reason})" for nid, reason in sorted(self.failed_nodes.items())
+        ) or "none"
+        responded_desc = ", ".join(self.responded_nodes) or "none"
+        return (
+            f"round={self.round_id} outcome={self.outcome} "
+            f"responded=[{responded_desc}] failed=[{failed_desc}]"
+        )
+
+
+def _format_rpc_failure(err: Exception) -> str:
+    """Formats gRPC or transport exception with status code and details."""
+    if isinstance(err, grpc.RpcError):
+        code = err.code() if hasattr(err, "code") else None
+        code_name = code.name if code is not None else "RPC_ERROR"
+        details = err.details() if hasattr(err, "details") else str(err)
+        return f"{code_name}: {details}"
+    return f"{type(err).__name__}: {err}"
 
 
 class FederatedServer:
@@ -39,11 +78,17 @@ class FederatedServer:
         strategy: ServerStrategy | None = None,
         criterion: nn.Module | None = None,
         max_workers: int = 10,
+        max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
+        ledger: StarCommLedger | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.seed = seed
-        self.criterion = criterion if criterion is not None else nn.CrossEntropyLoss()
+        self.criterion = (
+            criterion
+            if criterion is not None
+            else (nn.CrossEntropyLoss() if nn is not None else None)
+        )
         if model is not None:
             self.global_model = model
         elif seed is not None:
@@ -55,13 +100,26 @@ class FederatedServer:
 
         if strategy is not None:
             self.strategy = strategy
-        else:
+        elif torch is not None:
             from src.baselines.fedavg.strategy import FedAvgServerStrategy
 
             self.strategy = FedAvgServerStrategy()
+        else:
+            self.strategy = None
         self.client_weights: dict[str, bytes] = {}
-        self.servicer = servicer if servicer is not None else FederatedServerServicer()
-        self.server = grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers))
+        self.max_message_bytes = max_message_bytes
+        self.ledger = ledger
+        self.last_round_report: RoundReport | None = None
+        self.round_reports: dict[int, RoundReport] = {}
+        self.servicer = (
+            servicer
+            if servicer is not None
+            else FederatedServerServicer(ledger=ledger)
+        )
+        self.server = grpc.server(
+            futures.ThreadPoolExecutor(max_workers=max_workers),
+            options=build_grpc_options(self.max_message_bytes),
+        )
         add_FederatedServiceServicer_to_server(self.servicer, self.server)
         self.bound_port = self.server.add_insecure_port(f"{self.host}:{self.port}")
 
@@ -69,11 +127,15 @@ class FederatedServer:
         """Returns the current global model parameters serialized as raw bytes."""
         if self.global_model is None:
             return b""
+        from src.utils.serialization import model_to_bytes
+
         return model_to_bytes(self.global_model)
 
     def set_global_weights(self, weights: bytes) -> None:
         """Loads serialized weights into the server's global model."""
         if self.global_model is not None and weights:
+            from src.utils.serialization import load_bytes_into_model
+
             load_bytes_into_model(weights, self.global_model)
 
     def start(self) -> None:
@@ -116,14 +178,40 @@ class FederatedServer:
         else:
             payload = self.get_global_weights()
 
-        registered = dict(self.servicer.registered_nodes)
+        if isinstance(self.servicer, FederatedServerServicer):
+            registered = self.servicer.get_registered_nodes()
+        else:
+            registered = dict(self.servicer.registered_nodes)
+
         valid_nodes = {nid: addr for nid, addr in registered.items() if addr}
+        failed_nodes: dict[str, str] = {
+            nid: "invalid_or_empty_address"
+            for nid, addr in registered.items()
+            if not addr
+        }
+
+        ledger = getattr(self, "ledger", None)
+        max_message_bytes = getattr(self, "max_message_bytes", DEFAULT_MAX_MESSAGE_BYTES)
 
         if not valid_nodes:
-            logger.warning(
-                "No registered nodes with reachable addresses to trigger round %d.",
-                round_id,
+            outcome = "no_registered_nodes" if not failed_nodes else "terminated_no_survivors"
+            report = RoundReport(
+                round_id=round_id,
+                target_nodes=tuple(sorted(registered.keys())),
+                responded_nodes=(),
+                failed_nodes=failed_nodes,
+                outcome=outcome,
             )
+            self.last_round_report = report
+            if hasattr(self, "round_reports") and isinstance(self.round_reports, dict):
+                self.round_reports[round_id] = report
+            if failed_nodes:
+                logger.error("Round dispatch halted: %s", report.summary())
+            else:
+                logger.warning(
+                    "No registered nodes with reachable addresses to trigger round %d.",
+                    round_id,
+                )
             return []
 
         payload_desc = (
@@ -144,7 +232,20 @@ class FederatedServer:
                 node_payload = payload.get(node_id, self.get_global_weights())
             else:
                 node_payload = payload
-            with grpc.insecure_channel(address) as channel:
+            if ledger is not None:
+                ledger.record_hash(
+                    sender="server",
+                    receiver=node_id,
+                    rpc_method="TrainRound_Request",
+                    payload_size=len(node_payload),
+                    payload_sha256=compute_sha256(node_payload),
+                    status="OK",
+                    round_id=round_id,
+                    observer="server",
+                )
+            with grpc.insecure_channel(
+                address, options=build_grpc_options(max_message_bytes)
+            ) as channel:
                 stub = NodeServiceStub(channel)
                 req = TrainRequest(
                     round_id=round_id, weights=node_payload, epochs=epochs
@@ -152,6 +253,7 @@ class FederatedServer:
                 return stub.TrainRound(req, timeout=timeout)
 
         responses: list[TrainResponse] = []
+        responded_ids: list[str] = []
         with futures.ThreadPoolExecutor(max_workers=len(valid_nodes)) as executor:
             future_to_node = {
                 executor.submit(_call_node, nid, addr): nid
@@ -161,26 +263,91 @@ class FederatedServer:
                 nid = future_to_node[fut]
                 try:
                     res = fut.result()
-                    responses.append(res)
-                    logger.info(
-                        "Received TrainRound response from %s (success: %s)",
-                        nid,
-                        res.success,
-                    )
+                    if res.success:
+                        responses.append(res)
+                        responded_ids.append(nid)
+                        if ledger is not None:
+                            ledger.record(
+                                sender=nid,
+                                receiver="server",
+                                rpc_method="TrainRound_Response",
+                                payload_bytes=res.weights,
+                                status="OK",
+                                round_id=round_id,
+                                observer="server",
+                            )
+                        logger.info(
+                            "Received TrainRound response from %s (success: %s)",
+                            nid,
+                            res.success,
+                        )
+                    else:
+                        failed_nodes[nid] = f"RESPONSE_FAILED: {res.message or 'success=False'}"
+                        responses.append(res)
+                        if ledger is not None:
+                            ledger.record(
+                                sender=nid,
+                                receiver="server",
+                                rpc_method="TrainRound_Response",
+                                payload_bytes=res.weights,
+                                status=failed_nodes[nid],
+                                round_id=round_id,
+                                observer="server",
+                            )
+                        logger.error(
+                            "Client %s failed in round %d: %s",
+                            nid,
+                            round_id,
+                            failed_nodes[nid],
+                        )
                 except Exception as err:  # noqa: BLE001
+                    failed_nodes[nid] = _format_rpc_failure(err)
+                    if ledger is not None:
+                        ledger.record_hash(
+                            sender=nid,
+                            receiver="server",
+                            rpc_method="TrainRound_Response",
+                            payload_size=0,
+                            payload_sha256="",
+                            status=failed_nodes[nid],
+                            round_id=round_id,
+                            observer="server",
+                        )
                     logger.error(
                         "Failed to train round %d on node %s: %s",
                         round_id,
                         nid,
-                        err,
+                        failed_nodes[nid],
                     )
 
-        logger.info(
-            "Round %d completed. Gathered %d/%d updates.",
-            round_id,
-            len(responses),
-            len(valid_nodes),
+        responded_sorted = tuple(sorted(responded_ids))
+        if not failed_nodes:
+            outcome = "all_succeeded"
+        elif responded_sorted:
+            outcome = "continued_with_survivors"
+        else:
+            outcome = "terminated_no_survivors"
+
+        report = RoundReport(
+            round_id=round_id,
+            target_nodes=tuple(sorted(registered.keys())),
+            responded_nodes=responded_sorted,
+            failed_nodes=failed_nodes,
+            outcome=outcome,
         )
+        self.last_round_report = report
+        if hasattr(self, "round_reports") and isinstance(self.round_reports, dict):
+            self.round_reports[round_id] = report
+
+        if failed_nodes:
+            logger.error("Round failure summary: %s", report.summary())
+        else:
+            logger.info(
+                "Round %d completed. Gathered %d/%d updates.",
+                round_id,
+                len(responses),
+                len(valid_nodes),
+            )
 
         if aggregate:
             self.aggregate_responses(responses, round_id=round_id)
@@ -195,6 +362,8 @@ class FederatedServer:
         Returns:
             Serialized aggregated parameter bytes, or None if no valid updates.
         """
+        from src.utils.serialization import bytes_to_vector
+
         expected_bytes = len(self.get_global_weights()) if self.global_model is not None else None
 
         valid_responses: list[TrainResponse] = []

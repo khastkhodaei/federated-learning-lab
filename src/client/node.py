@@ -1,21 +1,35 @@
+from __future__ import annotations
+
 import logging
 import os
 import sys
+import threading
+import time
 from collections.abc import Callable, Iterable
 from concurrent import futures
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # Ensure repository root is on sys.path for direct execution
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 import grpc
-import torch
-from torch import nn
-from torch.optim import Optimizer
 
-from src.baselines.base import ClientTrainer
+try:
+    import torch
+    from torch import nn
+    from torch.optim import Optimizer
+except ImportError:
+    torch = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+    Optimizer = Any  # type: ignore[assignment,misc]
+
+if TYPE_CHECKING:
+    from src.baselines.base import ClientTrainer
+
 from src.client.service import ClientNodeServicer
 from src.transport.client import FederatedClient
+from src.transport.grpc_options import DEFAULT_MAX_MESSAGE_BYTES, build_grpc_options
+from src.transport.ledger import StarCommLedger
 from src.transport.federated_pb2 import (
     RegisterResponse,
     TrainRequest,
@@ -23,7 +37,6 @@ from src.transport.federated_pb2 import (
     UpdateResponse,
 )
 from src.transport.federated_pb2_grpc import add_NodeServiceServicer_to_server
-from src.utils.serialization import load_bytes_into_model, model_to_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -48,50 +61,94 @@ class Node:
         device: str | torch.device = "cpu",
         host: str = "127.0.0.1",
         port: int | None = None,
+        advertise_host: str | None = None,
         trainer: ClientTrainer | None = None,
         max_workers: int = 5,
+        max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
+        ledger: StarCommLedger | None = None,
     ) -> None:
         self.node_id = str(node_id)
         self.data = data
         self.test_data = test_data
-        self.device = torch.device(device)
+        self.device = torch.device(device) if torch is not None else str(device)
         self.model = model.to(self.device) if model is not None else None
         self.transport = transport
         self.lr = lr
-        self.criterion = criterion if criterion is not None else nn.CrossEntropyLoss()
+        self.criterion = (
+            criterion
+            if criterion is not None
+            else (nn.CrossEntropyLoss() if nn is not None else None)
+        )
 
         if optimizer_fn is not None:
             self._optimizer_fn = optimizer_fn
-        else:
+        elif torch is not None:
             self._optimizer_fn = lambda params: torch.optim.SGD(
                 params, lr=self.lr, momentum=0.9
             )
+        else:
+            self._optimizer_fn = None  # type: ignore[assignment]
 
         if trainer is not None:
             self.trainer = trainer
-        else:
+        elif torch is not None:
             from src.baselines.fedavg.trainer import FedAvgClientTrainer
 
             self.trainer = FedAvgClientTrainer()
+        else:
+            self.trainer = None  # type: ignore[assignment]
         self.host = host
         self.port = port
+        self.advertise_host = advertise_host
+        self.max_message_bytes = max_message_bytes
+        self.ledger = ledger
+        self._activity_lock = threading.Lock()
+        self._active_rounds: int = 0
+        self._last_activity: float = time.monotonic()
 
         self.server: grpc.Server | None = None
         self.listening_port: int | None = None
         self.address: str = ""
 
         if self.port is not None:
-            self._start_server(max_workers=max_workers)
+            resolved_advertise = self._resolve_advertise_host()
+            self._start_server(max_workers=max_workers, advertise_host=resolved_advertise)
 
-    def _start_server(self, max_workers: int = 5) -> None:
+    def _resolve_advertise_host(self) -> str:
+        """Resolves and validates the non-wildcard address advertised to the server."""
+        wildcard_hosts = {"", "0.0.0.0", "::", "[::]"}
+        if self.advertise_host is not None:
+            candidate = self.advertise_host.strip()
+            if candidate in wildcard_hosts:
+                raise ValueError(
+                    f"advertise_host cannot be wildcard or empty (got {self.advertise_host!r})."
+                )
+            return candidate
+        if self.host.strip() in wildcard_hosts:
+            raise ValueError(
+                f"Must specify non-wildcard advertise_host when binding Node on {self.host!r}."
+            )
+        return self.host
+
+    def _start_server(self, max_workers: int = 5, advertise_host: str | None = None) -> None:
         """Starts a local gRPC server to listen for TrainRound requests."""
-        self.server = grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers))
-        servicer = ClientNodeServicer(self)
+        effective_advertise = advertise_host or self._resolve_advertise_host()
+        self.server = grpc.server(
+            futures.ThreadPoolExecutor(max_workers=max_workers),
+            options=build_grpc_options(self.max_message_bytes),
+        )
+        servicer = ClientNodeServicer(self, ledger=self.ledger)
         add_NodeServiceServicer_to_server(servicer, self.server)
         self.listening_port = self.server.add_insecure_port(f"{self.host}:{self.port}")
         self.server.start()
-        self.address = f"{self.host}:{self.listening_port}"
-        logger.info("Node %s listening for RPCs on %s", self.node_id, self.address)
+        self.address = f"{effective_advertise}:{self.listening_port}"
+        logger.info(
+            "Node %s listening on %s:%s (advertised as %s)",
+            self.node_id,
+            self.host,
+            self.listening_port,
+            self.address,
+        )
 
     def stop(self, grace: int = 0) -> None:
         """Stops the local gRPC listener if running."""
@@ -99,17 +156,92 @@ class Node:
             self.server.stop(grace)
             logger.info("Node %s listener stopped.", self.node_id)
 
-    def register(self) -> RegisterResponse | None:
-        """Registers this node with the central server if transport is configured."""
-        if self.transport is not None:
-            logger.info("Node %s registering with server...", self.node_id)
-            if self.address:
-                response = self.transport.register_node(self.node_id, address=self.address)
-            else:
-                response = self.transport.register_node(self.node_id)
-            logger.info("Node %s registration response: %s", self.node_id, response.message)
-            return response
-        return None
+    def begin_round_activity(self) -> None:
+        """Marks a TrainRound RPC as actively executing so idle_timeout pauses."""
+        with self._activity_lock:
+            self._active_rounds += 1
+            self._last_activity = time.monotonic()
+
+    def end_round_activity(self) -> None:
+        """Marks completion of an active TrainRound RPC and resets the idle clock."""
+        with self._activity_lock:
+            if self._active_rounds > 0:
+                self._active_rounds -= 1
+            self._last_activity = time.monotonic()
+
+    def wait_for_stop(
+        self,
+        stop_event: threading.Event,
+        idle_timeout: float = 0.0,
+        poll_interval: float = 0.1,
+    ) -> str:
+        """Waits until stop_event is set or idle_timeout elapses while no round is active."""
+        with self._activity_lock:
+            self._last_activity = time.monotonic()
+
+        while not stop_event.is_set():
+            if idle_timeout > 0.0:
+                with self._activity_lock:
+                    active = self._active_rounds
+                    idle_elapsed = time.monotonic() - self._last_activity
+                if active == 0 and idle_elapsed >= idle_timeout:
+                    logger.info(
+                        "Node %s idle timeout (%.2fs) reached with no active rounds.",
+                        self.node_id,
+                        idle_timeout,
+                    )
+                    return "idle_timeout"
+            stop_event.wait(timeout=max(0.02, poll_interval))
+        return "signal"
+
+    def register(
+        self,
+        retry_timeout: float = 0.0,
+        retry_interval: float = 0.5,
+    ) -> RegisterResponse | None:
+        """Registers this node with the central server, optionally retrying until server comes online."""
+        if self.transport is None:
+            return None
+
+        logger.info("Node %s registering with server...", self.node_id)
+        deadline = time.monotonic() + retry_timeout if retry_timeout > 0.0 else None
+        last_err: Exception | None = None
+        last_resp: RegisterResponse | None = None
+
+        while True:
+            try:
+                if self.address:
+                    response = self.transport.register_node(
+                        self.node_id, address=self.address
+                    )
+                else:
+                    response = self.transport.register_node(self.node_id)
+                last_resp = response
+                if response is not None and response.success:
+                    logger.info(
+                        "Node %s registration response: %s",
+                        self.node_id,
+                        response.message,
+                    )
+                    return response
+                if deadline is None:
+                    return response
+            except grpc.RpcError as err:
+                last_err = err
+                if deadline is None:
+                    raise
+
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                if last_err is not None:
+                    raise TimeoutError(
+                        f"Node {self.node_id} registration timed out after {retry_timeout:.2f}s: {last_err}"
+                    ) from last_err
+                raise TimeoutError(
+                    f"Node {self.node_id} registration rejected after {retry_timeout:.2f}s: "
+                    f"{last_resp.message if last_resp is not None else 'no response'}"
+                )
+            time.sleep(min(max(0.01, retry_interval), max(0.01, deadline - now)))
 
     def send_update(
         self, weights: bytes, num_samples: int
@@ -138,7 +270,12 @@ class Node:
             Tuple of (serialized_updated_weights, num_samples_trained).
         """
         if self.model is None or self.data is None:
-            weights = model_to_bytes(self.model) if self.model is not None else b""
+            if self.model is not None:
+                from src.utils.serialization import model_to_bytes
+
+                weights = model_to_bytes(self.model)
+            else:
+                weights = b""
             return weights, 0
 
         optimizer = self._optimizer_fn(self.model.parameters())
@@ -169,6 +306,8 @@ class Node:
         """
         eval_model = self.model
         if self.model is not None and weights is not None:
+            from src.utils.serialization import load_bytes_into_model
+
             load_bytes_into_model(weights, self.model)
             eval_model = self.model
         elif hasattr(self.trainer, "personalized_model") and getattr(self.trainer, "personalized_model") is not None:
@@ -225,6 +364,7 @@ class Node:
 
         import copy
         from src.utils.evaluation import evaluate_model
+        from src.utils.serialization import load_bytes_into_model
 
         temp_model = copy.deepcopy(self.model).to(self.device)
         load_bytes_into_model(weights, temp_model)
@@ -264,6 +404,8 @@ class Node:
             and request.weights
             and not getattr(self.trainer, "ignore_global_weights", False)
         ):
+            from src.utils.serialization import load_bytes_into_model
+
             load_bytes_into_model(request.weights, self.model)
             logger.info(
                 "Node %s synchronized local model with round %d global parameters",
@@ -286,6 +428,8 @@ class Node:
                 global_weights=request.weights,
             )
         elif self.model is not None:
+            from src.utils.serialization import model_to_bytes
+
             updated_weights, num_samples = model_to_bytes(self.model), 0
         else:
             updated_weights, num_samples = request.weights, 0

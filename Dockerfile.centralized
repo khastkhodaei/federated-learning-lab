@@ -1,0 +1,11 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir grpcio>=1.50.0 grpcio-tools>=1.50.0 pyyaml>=6.0
+
+COPY src /app/src
+COPY run_server.py run_client.py /app/
+
+ENTRYPOINT ["python"]
+CMD ["run_server.py", "--help"]
