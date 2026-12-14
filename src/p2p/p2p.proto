@@ -8,6 +8,7 @@ service PeerNodeService {
   rpc DeliverMessage (PeerMessage) returns (DeliverAck);
   rpc GetLedger (LedgerRequest) returns (LedgerResponse);
   rpc GetState (StateRequest) returns (StateResponse);
+  rpc Shutdown (ShutdownRequest) returns (ShutdownResponse);
 }
 
 message ReadyRequest {}
@@ -80,4 +81,11 @@ message StateRequest {}
 message StateResponse {
   string node_id = 1;
   bytes state_bytes = 2;
+}
+
+message ShutdownRequest {}
+
+message ShutdownResponse {
+  bool acknowledged = 1;
+  string node_id = 2;
 }

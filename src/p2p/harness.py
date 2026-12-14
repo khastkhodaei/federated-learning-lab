@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from concurrent import futures
+from pathlib import Path
 import time
 
 import grpc
@@ -11,6 +12,7 @@ from src.p2p.matrix import TopologyMatrix
 from src.p2p.p2p_pb2 import (
     LedgerRequest,
     ReadyRequest,
+    ShutdownRequest,
     StartRoundRequest,
     StateRequest,
 )
@@ -175,3 +177,90 @@ class RoundHarness:
             ]
             combined.extend_rejected_events(rejected_events)
         return combined
+
+    def shutdown_nodes(
+        self,
+        timeout: float = 10.0,
+        poll_interval: float = 0.05,
+        ignore_unreachable: bool = False,
+    ) -> None:
+        """Sends Shutdown RPC to reachable nodes and waits until their listeners close."""
+        deadline = time.monotonic() + float(timeout)
+        node_ids = list(self.matrix.node_ids)
+
+        def _send_shutdown(nid: str) -> tuple[str, bool, bool, str]:
+            addr = self.address_book[nid]
+            try:
+                with grpc.insecure_channel(addr) as channel:
+                    stub = PeerNodeServiceStub(channel)
+                    resp = stub.Shutdown(
+                        ShutdownRequest(), timeout=min(self.rpc_timeout, float(timeout))
+                    )
+                return nid, bool(resp.acknowledged), False, ""
+            except grpc.RpcError as err:
+                return nid, False, True, str(err)
+
+        not_acked: list[str] = []
+        still_alive: set[str] = set()
+        with futures.ThreadPoolExecutor(max_workers=len(node_ids)) as executor:
+            for nid, acked, unreachable, err in executor.map(_send_shutdown, node_ids):
+                if acked:
+                    still_alive.add(nid)
+                elif unreachable and ignore_unreachable:
+                    continue
+                else:
+                    not_acked.append(f"{nid} ({err or 'ignored Shutdown'})")
+
+        if not_acked:
+            raise TimeoutError(
+                "Nodes failed to acknowledge Shutdown: " + ", ".join(sorted(not_acked))
+            )
+
+        while still_alive:
+            next_alive: set[str] = set()
+            for nid in sorted(still_alive):
+                addr = self.address_book[nid]
+                try:
+                    with grpc.insecure_channel(addr) as channel:
+                        stub = PeerNodeServiceStub(channel)
+                        stub.Ready(ReadyRequest(), timeout=0.5)
+                    next_alive.add(nid)
+                except grpc.RpcError:
+                    pass
+            still_alive = next_alive
+            if not still_alive:
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Timed out waiting for nodes to stop after Shutdown: {sorted(still_alive)}"
+                )
+            time.sleep(poll_interval)
+
+
+def run_harness_session(
+    harness: RoundHarness,
+    matrix: TopologyMatrix,
+    rounds: int,
+    output_path: str | Path,
+    ready_timeout: float = 30.0,
+    shutdown_timeout: float = 15.0,
+    skip_shutdown_on_error: bool = False,
+) -> tuple[MessageLedger, dict[str, bytes]]:
+    """Executes ready -> rounds -> ledger -> states with guaranteed Shutdown cleanup."""
+    had_error = False
+    try:
+        harness.wait_until_ready(timeout=ready_timeout)
+        ledger = harness.run_rounds(rounds=rounds)
+        assert_edge_confinement(ledger, matrix)
+        ledger.save_json(output_path)
+        states = harness.collect_states()
+        return ledger, states
+    except Exception:
+        had_error = True
+        raise
+    finally:
+        if not (had_error and skip_shutdown_on_error):
+            harness.shutdown_nodes(
+                timeout=shutdown_timeout,
+                ignore_unreachable=had_error,
+            )

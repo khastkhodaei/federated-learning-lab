@@ -20,6 +20,7 @@ def build_compose_dict(
     wait_timeout: float = 30.0,
     rpc_timeout: float = 60.0,
     ready_timeout: float = 60.0,
+    idle_timeout: float = 300.0,
     max_workers: int | None = None,
     churn_mode: bool = False,
 ) -> dict[str, Any]:
@@ -36,9 +37,6 @@ def build_compose_dict(
         svc_name = nid
         node_service_names.append(svc_name)
         node_cmd = [
-            "python",
-            "-m",
-            "src.p2p.cli",
             "node",
             "--matrix",
             matrix_container_path,
@@ -54,6 +52,8 @@ def build_compose_dict(
             str(float(wait_timeout)),
             "--rpc-timeout",
             str(float(rpc_timeout)),
+            "--idle-timeout",
+            str(float(idle_timeout)),
         ]
         if max_workers is not None:
             node_cmd.extend(["--max-workers", str(int(max_workers))])
@@ -67,6 +67,8 @@ def build_compose_dict(
         services[svc_name] = {
             "build": {"context": ".", "dockerfile": "Dockerfile"},
             "container_name": f"p2p_{nid}",
+            "init": True,
+            "restart": "no",
             "command": node_cmd,
             "volumes": ["./configs:/app/configs:ro"],
             "networks": ["p2p_net"],
@@ -75,11 +77,10 @@ def build_compose_dict(
     services["harness"] = {
         "build": {"context": ".", "dockerfile": "Dockerfile"},
         "container_name": "p2p_harness",
+        "init": True,
+        "restart": "no",
         "depends_on": node_service_names,
         "command": [
-            "python",
-            "-m",
-            "src.p2p.cli",
             "harness",
             "--matrix",
             matrix_container_path,
@@ -120,6 +121,7 @@ def write_compose_file(
     wait_timeout: float = 30.0,
     rpc_timeout: float = 60.0,
     ready_timeout: float = 60.0,
+    idle_timeout: float = 300.0,
     max_workers: int | None = None,
     churn_mode: bool = False,
 ) -> Path:
@@ -140,6 +142,7 @@ def write_compose_file(
         wait_timeout=wait_timeout,
         rpc_timeout=rpc_timeout,
         ready_timeout=ready_timeout,
+        idle_timeout=idle_timeout,
         max_workers=max_workers,
         churn_mode=churn_mode,
     )

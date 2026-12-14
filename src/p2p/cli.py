@@ -8,7 +8,7 @@ import signal
 import sys
 
 from src.p2p.compose import write_compose_file
-from src.p2p.harness import RoundHarness, assert_edge_confinement
+from src.p2p.harness import RoundHarness, run_harness_session
 from src.p2p.ledger import MessageLedger
 from src.p2p.matrix import (
     TopologyMatrix,
@@ -77,18 +77,19 @@ def _cmd_node(args: argparse.Namespace) -> None:
         state_handler=state_handler,
         wait_timeout=args.wait_timeout,
         rpc_timeout=args.rpc_timeout,
+        idle_timeout=args.idle_timeout,
         max_workers=args.max_workers,
         churn_mode=args.churn_mode,
     )
     node.start()
 
     def _shutdown(_signum: int, _frame: object) -> None:
-        node.stop(grace=1.0)
-        sys.exit(0)
+        node.request_shutdown()
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
-    node.wait_for_termination()
+    exit_code = node.serve_until_shutdown(grace=5.0)
+    sys.exit(exit_code)
 
 
 def _cmd_harness(args: argparse.Namespace) -> None:
@@ -104,11 +105,19 @@ def _cmd_harness(args: argparse.Namespace) -> None:
         address_book=address_book,
         rpc_timeout=args.rpc_timeout,
     )
-    harness.wait_until_ready(timeout=args.ready_timeout)
-    ledger = harness.run_rounds(rounds=args.rounds)
-    assert_edge_confinement(ledger, matrix)
+    try:
+        ledger, states = run_harness_session(
+            harness=harness,
+            matrix=matrix,
+            rounds=args.rounds,
+            output_path=args.output,
+            ready_timeout=args.ready_timeout,
+            shutdown_timeout=15.0,
+        )
+    except Exception as err:  # noqa: BLE001
+        logging.error("Harness run failed: %s", err)
+        sys.exit(1)
 
-    out_path = ledger.save_json(args.output)
     rows = ledger.merged_round_rows()
     if len(rows) <= 32:
         print(format_ledger_table(ledger))
@@ -122,7 +131,6 @@ def _cmd_harness(args: argparse.Namespace) -> None:
     for r_id, secs in sorted(harness.round_durations.items()):
         print(f"Round {r_id} duration: {secs:.4f}s")
 
-    states = harness.collect_states()
     if any(len(v) == 4 for v in states.values()):
         print("\nnode | observed_float32")
         print("-----------------------")
@@ -131,7 +139,7 @@ def _cmd_harness(args: argparse.Namespace) -> None:
             val_str = f"{unpack_float32(raw):.6f}" if len(raw) == 4 else "-"
             print(f"{nid:<4} | {val_str}")
 
-    print(f"\nSaved ledger to {out_path}")
+    print(f"\nSaved ledger to {args.output}")
 
 
 def _cmd_gen_matrix(args: argparse.Namespace) -> None:
@@ -175,6 +183,7 @@ def _cmd_gen_compose(args: argparse.Namespace) -> None:
         wait_timeout=args.wait_timeout,
         rpc_timeout=args.rpc_timeout,
         ready_timeout=args.ready_timeout,
+        idle_timeout=args.idle_timeout,
         max_workers=args.max_workers,
         churn_mode=args.churn_mode,
     )
@@ -195,6 +204,7 @@ def main() -> None:
     p_node.add_argument("--scalar-init", type=float, default=None)
     p_node.add_argument("--wait-timeout", type=float, default=30.0)
     p_node.add_argument("--rpc-timeout", type=float, default=60.0)
+    p_node.add_argument("--idle-timeout", type=float, default=300.0)
     p_node.add_argument("--max-workers", type=int, default=None)
     p_node.add_argument("--churn-mode", action="store_true")
     p_node.add_argument("--peers-json", default=None)
@@ -232,6 +242,7 @@ def main() -> None:
     p_gen_c.add_argument("--wait-timeout", type=float, default=30.0)
     p_gen_c.add_argument("--rpc-timeout", type=float, default=60.0)
     p_gen_c.add_argument("--ready-timeout", type=float, default=60.0)
+    p_gen_c.add_argument("--idle-timeout", type=float, default=300.0)
     p_gen_c.add_argument("--max-workers", type=int, default=None)
     p_gen_c.add_argument("--churn-mode", action="store_true")
     p_gen_c.add_argument("--output", default="docker-compose.yml")

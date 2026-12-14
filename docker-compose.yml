@@ -4,10 +4,9 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: p2p_n0
+    init: true
+    restart: 'no'
     command:
-    - python
-    - -m
-    - src.p2p.cli
     - node
     - --matrix
     - /app/configs/topologies/ring_4.json
@@ -19,6 +18,12 @@ services:
     - '50051'
     - --seed
     - '42'
+    - --wait-timeout
+    - '30.0'
+    - --rpc-timeout
+    - '60.0'
+    - --idle-timeout
+    - '300.0'
     volumes:
     - ./configs:/app/configs:ro
     networks:
@@ -28,10 +33,9 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: p2p_n1
+    init: true
+    restart: 'no'
     command:
-    - python
-    - -m
-    - src.p2p.cli
     - node
     - --matrix
     - /app/configs/topologies/ring_4.json
@@ -43,6 +47,12 @@ services:
     - '50051'
     - --seed
     - '42'
+    - --wait-timeout
+    - '30.0'
+    - --rpc-timeout
+    - '60.0'
+    - --idle-timeout
+    - '300.0'
     volumes:
     - ./configs:/app/configs:ro
     networks:
@@ -52,10 +62,9 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: p2p_n2
+    init: true
+    restart: 'no'
     command:
-    - python
-    - -m
-    - src.p2p.cli
     - node
     - --matrix
     - /app/configs/topologies/ring_4.json
@@ -67,6 +76,12 @@ services:
     - '50051'
     - --seed
     - '42'
+    - --wait-timeout
+    - '30.0'
+    - --rpc-timeout
+    - '60.0'
+    - --idle-timeout
+    - '300.0'
     volumes:
     - ./configs:/app/configs:ro
     networks:
@@ -76,10 +91,9 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: p2p_n3
+    init: true
+    restart: 'no'
     command:
-    - python
-    - -m
-    - src.p2p.cli
     - node
     - --matrix
     - /app/configs/topologies/ring_4.json
@@ -91,6 +105,12 @@ services:
     - '50051'
     - --seed
     - '42'
+    - --wait-timeout
+    - '30.0'
+    - --rpc-timeout
+    - '60.0'
+    - --idle-timeout
+    - '300.0'
     volumes:
     - ./configs:/app/configs:ro
     networks:
@@ -100,15 +120,14 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: p2p_harness
+    init: true
+    restart: 'no'
     depends_on:
     - n0
     - n1
     - n2
     - n3
     command:
-    - python
-    - -m
-    - src.p2p.cli
     - harness
     - --matrix
     - /app/configs/topologies/ring_4.json
@@ -116,6 +135,10 @@ services:
     - '2'
     - --port
     - '50051'
+    - --ready-timeout
+    - '60.0'
+    - --rpc-timeout
+    - '60.0'
     - --output
     - /app/reports/p2p/comm_ledger.json
     volumes:

@@ -21,6 +21,8 @@ from src.p2p.p2p_pb2 import (
     ProtoRejectedEvent,
     ReadyRequest,
     ReadyResponse,
+    ShutdownRequest,
+    ShutdownResponse,
     StartRoundRequest,
     StartRoundResponse,
     StateRequest,
@@ -72,11 +74,13 @@ class _PeerServicer(PeerNodeServiceServicer):
         self._node = node
 
     def Ready(self, request: ReadyRequest, context: grpc.ServicerContext) -> ReadyResponse:
+        self._node.touch_harness_contact()
         return ReadyResponse(ready=self._node.is_ready, node_id=self._node.node_id)
 
     def StartRound(
         self, request: StartRoundRequest, context: grpc.ServicerContext
     ) -> StartRoundResponse:
+        self._node.touch_harness_contact()
         return self._node.on_start_round(request.round_id)
 
     def DeliverMessage(
@@ -87,6 +91,7 @@ class _PeerServicer(PeerNodeServiceServicer):
     def GetLedger(
         self, request: LedgerRequest, context: grpc.ServicerContext
     ) -> LedgerResponse:
+        self._node.touch_harness_contact()
         entries = [
             ProtoLedgerEntry(
                 round_id=e.round_id,
@@ -128,12 +133,19 @@ class _PeerServicer(PeerNodeServiceServicer):
     def GetState(
         self, request: StateRequest, context: grpc.ServicerContext
     ) -> StateResponse:
+        self._node.touch_harness_contact()
         state_bytes = (
             self._node.state_handler.serialize()
             if self._node.state_handler is not None
             else b""
         )
         return StateResponse(node_id=self._node.node_id, state_bytes=state_bytes)
+
+    def Shutdown(
+        self, request: ShutdownRequest, context: grpc.ServicerContext
+    ) -> ShutdownResponse:
+        self._node.touch_harness_contact()
+        return self._node.on_shutdown()
 
 
 class PeerNode:
@@ -158,6 +170,8 @@ class PeerNode:
         wait_timeout: float = 30.0,
         accept_unexpected_neighbors: bool = False,
         allow_duplicates: bool = False,
+        ignore_shutdown: bool = False,
+        idle_timeout: float | None = 300.0,
         max_workers: int | None = None,
         rpc_timeout: float = 60.0,
         max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
@@ -182,6 +196,10 @@ class PeerNode:
         self.wait_timeout: float = float(wait_timeout)
         self._accept_unexpected_neighbors: bool = bool(accept_unexpected_neighbors)
         self._allow_duplicates: bool = bool(allow_duplicates)
+        self._ignore_shutdown: bool = bool(ignore_shutdown)
+        self.idle_timeout: float | None = (
+            float(idle_timeout) if idle_timeout is not None and float(idle_timeout) > 0 else None
+        )
         self.max_workers: int = (
             int(max_workers)
             if max_workers is not None
@@ -201,6 +219,11 @@ class PeerNode:
         self._inbox_cond = threading.Condition()
         self.received_inbox: dict[int, dict[str, bytes]] = {}
         self._completed_rounds: set[int] = set()
+        self._shutdown_event = threading.Event()
+        self._last_contact_time = time.monotonic()
+        self._channels_lock = threading.Lock()
+        self._active_channels: set[grpc.Channel] = set()
+        self._server_lock = threading.Lock()
 
         self._server: grpc.Server | None = None
         self.listening_port: int | None = None
@@ -230,11 +253,63 @@ class PeerNode:
         )
         return self.address
 
+    def touch_harness_contact(self) -> None:
+        """Records recent harness RPC activity to reset idle watchdog."""
+        self._last_contact_time = time.monotonic()
+
+    def request_shutdown(self) -> None:
+        """Signals the node's main serve loop and any waiting rounds to stop."""
+        self._shutdown_event.set()
+        with self._inbox_cond:
+            self._inbox_cond.notify_all()
+
+    def serve_until_shutdown(self, grace: float = 5.0) -> int:
+        """Blocks until Shutdown/signal or idle_timeout expires; returns process exit code."""
+        poll_interval = (
+            min(1.0, max(0.02, self.idle_timeout / 4.0))
+            if self.idle_timeout is not None
+            else 1.0
+        )
+        exit_code = 0
+        while not self._shutdown_event.wait(timeout=poll_interval):
+            if self.idle_timeout is not None:
+                idle_secs = time.monotonic() - self._last_contact_time
+                if idle_secs >= self.idle_timeout:
+                    logger.error(
+                        "PeerNode %s idle timeout (%.2fs >= %.2fs without harness contact); "
+                        "shutting down with exit code 1.",
+                        self.node_id,
+                        idle_secs,
+                        self.idle_timeout,
+                    )
+                    exit_code = 1
+                    break
+        self.stop(grace=grace)
+        return exit_code
+
+    def on_shutdown(self) -> ShutdownResponse:
+        if self._ignore_shutdown:
+            return ShutdownResponse(acknowledged=False, node_id=self.node_id)
+        self.request_shutdown()
+        return ShutdownResponse(acknowledged=True, node_id=self.node_id)
+
     def stop(self, grace: float = 0.0) -> None:
         self._ready = False
-        if self._server is not None:
-            self._server.stop(grace)
+        self.request_shutdown()
+        with self._server_lock:
+            srv = self._server
             self._server = None
+        if srv is not None:
+            evt = srv.stop(grace)
+            evt.wait(timeout=max(0.1, grace + 1.0))
+        with self._channels_lock:
+            channels = list(self._active_channels)
+            self._active_channels.clear()
+        for ch in channels:
+            try:
+                ch.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def wait_for_termination(self) -> None:
         if self._server is not None:
@@ -259,6 +334,10 @@ class PeerNode:
 
         with self._inbox_cond:
             while True:
+                if self._shutdown_event.is_set():
+                    raise RuntimeError(
+                        f"Node '{self.node_id}' shutting down while waiting for round {round_id}"
+                    )
                 round_box = self.received_inbox.get(round_id, {})
                 missing = sorted(expected - set(round_box.keys()))
                 if not missing:
@@ -301,10 +380,13 @@ class PeerNode:
             direction="sent",
         )
 
-        with grpc.insecure_channel(
+        channel = grpc.insecure_channel(
             peer_addr,
             options=grpc_message_options(self.max_message_bytes),
-        ) as channel:
+        )
+        with self._channels_lock:
+            self._active_channels.add(channel)
+        try:
             stub = PeerNodeServiceStub(channel)
             ack = stub.DeliverMessage(
                 PeerMessage(
@@ -315,6 +397,10 @@ class PeerNode:
                 ),
                 timeout=self.rpc_timeout,
             )
+        finally:
+            with self._channels_lock:
+                self._active_channels.discard(channel)
+            channel.close()
         if not ack.accepted:
             return f"Peer '{receiver}' rejected message in round {round_id}."
         return None

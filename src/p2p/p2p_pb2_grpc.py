@@ -59,6 +59,11 @@ class PeerNodeServiceStub:
                 request_serializer=src_dot_p2p_dot_p2p__pb2.StateRequest.SerializeToString,
                 response_deserializer=src_dot_p2p_dot_p2p__pb2.StateResponse.FromString,
                 _registered_method=True)
+        self.Shutdown = channel.unary_unary(
+                '/p2p.PeerNodeService/Shutdown',
+                request_serializer=src_dot_p2p_dot_p2p__pb2.ShutdownRequest.SerializeToString,
+                response_deserializer=src_dot_p2p_dot_p2p__pb2.ShutdownResponse.FromString,
+                _registered_method=True)
 
 
 class PeerNodeServiceServicer:
@@ -94,6 +99,12 @@ class PeerNodeServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Shutdown(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_PeerNodeServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -121,6 +132,11 @@ def add_PeerNodeServiceServicer_to_server(servicer, server):
                     servicer.GetState,
                     request_deserializer=src_dot_p2p_dot_p2p__pb2.StateRequest.FromString,
                     response_serializer=src_dot_p2p_dot_p2p__pb2.StateResponse.SerializeToString,
+            ),
+            'Shutdown': grpc.unary_unary_rpc_method_handler(
+                    servicer.Shutdown,
+                    request_deserializer=src_dot_p2p_dot_p2p__pb2.ShutdownRequest.FromString,
+                    response_serializer=src_dot_p2p_dot_p2p__pb2.ShutdownResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -258,6 +274,33 @@ class PeerNodeService:
             '/p2p.PeerNodeService/GetState',
             src_dot_p2p_dot_p2p__pb2.StateRequest.SerializeToString,
             src_dot_p2p_dot_p2p__pb2.StateResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Shutdown(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/p2p.PeerNodeService/Shutdown',
+            src_dot_p2p_dot_p2p__pb2.ShutdownRequest.SerializeToString,
+            src_dot_p2p_dot_p2p__pb2.ShutdownResponse.FromString,
             options,
             channel_credentials,
             insecure,
