@@ -221,6 +221,8 @@ class PeerNode:
         self._completed_rounds: set[int] = set()
         self._shutdown_event = threading.Event()
         self._last_contact_time = time.monotonic()
+        self._active_rounds_lock = threading.Lock()
+        self._active_rounds: int = 0
         self._channels_lock = threading.Lock()
         self._active_channels: set[grpc.Channel] = set()
         self._server_lock = threading.Lock()
@@ -272,7 +274,11 @@ class PeerNode:
         )
         exit_code = 0
         while not self._shutdown_event.wait(timeout=poll_interval):
-            if self.idle_timeout is not None:
+            with self._active_rounds_lock:
+                in_round = self._active_rounds > 0
+            if in_round:
+                self.touch_harness_contact()
+            elif self.idle_timeout is not None:
                 idle_secs = time.monotonic() - self._last_contact_time
                 if idle_secs >= self.idle_timeout:
                     logger.error(
@@ -407,6 +413,17 @@ class PeerNode:
 
     def on_start_round(self, round_id: int) -> StartRoundResponse:
         """Executes send phase, waits for all in-neighbors for round_id, and updates state."""
+        with self._active_rounds_lock:
+            self._active_rounds += 1
+        self.touch_harness_contact()
+        try:
+            return self._execute_round(round_id)
+        finally:
+            self.touch_harness_contact()
+            with self._active_rounds_lock:
+                self._active_rounds -= 1
+
+    def _execute_round(self, round_id: int) -> StartRoundResponse:
         if self.state_handler is not None:
             raw_payload = self.state_handler.serialize()
         else:

@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 import socket
 import threading
+import time
 
 import pytest
 
@@ -139,3 +140,54 @@ def test_node_idle_timeout_exits_nonzero_with_log(caplog: pytest.LogCaptureFixtu
         assert "idle timeout" in caplog.text.lower()
     finally:
         node.stop(grace=0.0)
+
+
+def test_idle_timeout_paused_during_long_round() -> None:
+    """A round taking longer than idle_timeout must complete without self-killing mid-round."""
+    matrix = load_matrix(Path("configs/topologies/ring_4.json"))
+    address_book: dict[str, str] = {}
+    nodes: dict[str, PeerNode] = {}
+    waiters: dict[str, threading.Thread] = {}
+    exit_codes: dict[str, int] = {}
+
+    def _slow_payload(node_id: str, round_id: int, seed: int) -> bytes:
+        time.sleep(0.9)  # > 2x idle_timeout (0.3s) on all nodes during training
+        return f"{node_id}:r{round_id}:s{seed}".encode("utf-8")
+
+    for nid in matrix.node_ids:
+        node = PeerNode(
+            node_id=nid,
+            matrix=matrix,
+            address_book=address_book,
+            host="127.0.0.1",
+            port=0,
+            seed=42,
+            idle_timeout=0.3,
+            wait_timeout=5.0,
+            payload_fn=_slow_payload,
+        )
+        node.start()
+        nodes[nid] = node
+        address_book[nid] = node.address
+
+        def _serve(n: PeerNode = node, key: str = nid) -> None:
+            exit_codes[key] = n.serve_until_shutdown(grace=0.5)
+
+        t = threading.Thread(target=_serve, daemon=True)
+        t.start()
+        waiters[nid] = t
+
+    try:
+        harness = RoundHarness(matrix=matrix, address_book=address_book, rpc_timeout=5.0)
+        harness.wait_until_ready(timeout=5.0)
+        ledger = harness.run_rounds(rounds=1)
+        assert len(ledger.merged_round_rows()) == 4
+        assert nodes["n0"].is_ready is True
+
+        # After round finishes, idle_timeout should still fire if left idle > 0.3s
+        for nid in matrix.node_ids:
+            waiters[nid].join(timeout=2.0)
+            assert exit_codes.get(nid) == 1
+    finally:
+        for node in nodes.values():
+            node.stop(grace=0.0)
