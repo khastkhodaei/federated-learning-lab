@@ -17,6 +17,7 @@ from src.p2p.matrix import (
     generate_ring_matrix,
     load_matrix,
     save_matrix,
+    validate_learning_topology,
 )
 from src.p2p.node import PeerNode
 from src.p2p.scalar import ScalarAveragingHandler, unpack_float32
@@ -146,9 +147,12 @@ def _cmd_gen_matrix(args: argparse.Namespace) -> None:
             out_degree=args.out_degree,
             seed=args.seed,
             directed=not args.undirected,
+            ensure_connected=args.ensure_connected,
         )
     else:
         raise ValueError(f"Unsupported kind '{args.kind}'.")
+    if args.validate_learning:
+        validate_learning_topology(topo)
     dest = save_matrix(topo, args.output)
     print(f"Wrote {topo.name} ({topo.num_nodes} nodes) to {dest}")
 
@@ -214,6 +218,8 @@ def main() -> None:
     p_gen_m.add_argument("--out-degree", type=int, default=2)
     p_gen_m.add_argument("--seed", type=int, default=42)
     p_gen_m.add_argument("--undirected", action="store_true")
+    p_gen_m.add_argument("--ensure-connected", action="store_true")
+    p_gen_m.add_argument("--validate-learning", action="store_true")
     p_gen_m.add_argument("--output", required=True)
     p_gen_m.set_defaults(func=_cmd_gen_matrix)
 

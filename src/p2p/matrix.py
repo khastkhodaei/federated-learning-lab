@@ -5,6 +5,7 @@ Convention:
     for both directed and undirected graphs (undirected = symmetric matrix).
 """
 
+from collections import deque
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -181,14 +182,81 @@ def generate_fully_connected_matrix(
     )
 
 
+def _bfs_reachable(adjacency: tuple[tuple[int, ...], ...], start: int, reverse: bool = False) -> set[int]:
+    n = len(adjacency)
+    visited = {start}
+    queue = deque([start])
+    while queue:
+        cur = queue.popleft()
+        for nxt in range(n):
+            has_edge = adjacency[nxt][cur] == 1 if reverse else adjacency[cur][nxt] == 1
+            if has_edge and nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
+    return visited
+
+
+def validate_learning_topology(topology: TopologyMatrix) -> None:
+    """Validates a topology for learning experiments.
+
+    Requires:
+        (a) strongly connected (if directed) or connected (if undirected), and
+        (b) every node has at least one in-neighbor.
+
+    Raises:
+        ValueError: With exact node/connectivity details if invalid.
+    """
+    n = topology.num_nodes
+    if n < 2:
+        raise ValueError(
+            f"Topology '{topology.name}' has {n} node(s); learning requires at least 2 nodes."
+        )
+
+    errors: list[str] = []
+    zero_in = [nid for nid in topology.node_ids if not topology.in_neighbors(nid)]
+    if zero_in:
+        errors.append(f"node(s) with zero in-neighbors: {zero_in}")
+
+    forward = _bfs_reachable(topology.matrix, start=0, reverse=False)
+    if topology.directed:
+        backward = _bfs_reachable(topology.matrix, start=0, reverse=True)
+        if len(forward) != n or len(backward) != n:
+            unreachable_from_0 = [
+                topology.node_ids[i] for i in range(n) if i not in forward
+            ]
+            cannot_reach_0 = [
+                topology.node_ids[i] for i in range(n) if i not in backward
+            ]
+            errors.append(
+                "graph is not strongly connected "
+                f"(unreachable_from_n0={unreachable_from_0}, cannot_reach_n0={cannot_reach_0})"
+            )
+    else:
+        if not topology.is_symmetric():
+            errors.append("undirected graph matrix is not symmetric")
+        if len(forward) != n:
+            unreachable = [topology.node_ids[i] for i in range(n) if i not in forward]
+            errors.append(f"undirected graph is not connected (unreachable={unreachable})")
+
+    if errors:
+        raise ValueError(
+            f"Invalid learning topology '{topology.name}': " + "; ".join(errors)
+        )
+
+
 def generate_random_fixed_matrix(
     num_nodes: int,
     out_degree: int = 2,
     seed: int = 42,
     directed: bool = True,
+    ensure_connected: bool = False,
     name: str | None = None,
 ) -> TopologyMatrix:
-    """Builds a deterministic fixed random graph matrix from seed."""
+    """Builds a deterministic fixed random graph matrix from seed.
+
+    When ``ensure_connected=True``, guarantees strong connectivity (directed) or
+    connectivity (undirected) and at least one in-neighbor per node.
+    """
     if out_degree < 0:
         raise ValueError(f"out_degree must be >= 0, got {out_degree}.")
     node_ids = _default_node_ids(num_nodes)
@@ -197,18 +265,54 @@ def generate_random_fixed_matrix(
     if num_nodes > 1 and out_degree > 0:
         eff_deg = min(out_degree, num_nodes - 1)
         rng = random.Random(seed)
-        for i in range(num_nodes):
-            candidates = [j for j in range(num_nodes) if j != i]
-            chosen = rng.sample(candidates, eff_deg)
-            for j in chosen:
-                rows[i][j] = 1
-                if not directed:
-                    rows[j][i] = 1
 
-    return TopologyMatrix(
-        name=name or f"random_fixed_{num_nodes}_deg{out_degree}_s{seed}",
+        if ensure_connected:
+            perm = list(range(num_nodes))
+            rng.shuffle(perm)
+            if directed or eff_deg >= 2:
+                for idx in range(num_nodes):
+                    u, v = perm[idx], perm[(idx + 1) % num_nodes]
+                    rows[u][v] = 1
+                    if not directed:
+                        rows[v][u] = 1
+            else:
+                for idx in range(num_nodes - 1):
+                    u, v = perm[idx], perm[idx + 1]
+                    rows[u][v] = 1
+                    rows[v][u] = 1
+
+            for i in range(num_nodes):
+                while sum(rows[i]) < eff_deg:
+                    underfull = [
+                        j for j in range(num_nodes)
+                        if j != i and rows[i][j] == 0 and sum(rows[j]) < eff_deg
+                    ]
+                    candidates = underfull or [
+                        j for j in range(num_nodes) if j != i and rows[i][j] == 0
+                    ]
+                    if not candidates:
+                        break
+                    j = rng.choice(candidates)
+                    rows[i][j] = 1
+                    if not directed:
+                        rows[j][i] = 1
+        else:
+            for i in range(num_nodes):
+                candidates = [j for j in range(num_nodes) if j != i]
+                chosen = rng.sample(candidates, eff_deg)
+                for j in chosen:
+                    rows[i][j] = 1
+                    if not directed:
+                        rows[j][i] = 1
+
+    default_kind = "random_sym" if (not directed and ensure_connected) else "random_fixed"
+    topo = TopologyMatrix(
+        name=name or f"{default_kind}_{num_nodes}_deg{out_degree}_s{seed}",
         directed=directed,
         seed=seed,
         node_ids=node_ids,
         matrix=tuple(tuple(r) for r in rows),
     )
+    if ensure_connected:
+        validate_learning_topology(topo)
+    return topo
