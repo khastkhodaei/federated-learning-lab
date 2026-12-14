@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from concurrent import futures
 import logging
+import random
 import threading
 
 import grpc
@@ -29,10 +30,33 @@ from src.p2p.policy import NoOpTransportPolicy, TransportPolicy
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MAX_MESSAGE_BYTES = 128 * 1024 * 1024  # 128 MiB
+
+
+def grpc_message_options(max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES) -> list[tuple[str, int]]:
+    """Returns gRPC server/channel options raising send/receive message size limits."""
+    limit = int(max_message_bytes)
+    return [
+        ("grpc.max_send_message_length", limit),
+        ("grpc.max_receive_message_length", limit),
+    ]
+
 
 def default_payload_factory(node_id: str, round_id: int, seed: int) -> bytes:
     """Deterministic opaque payload bytes parameterized by (seed, node_id, round_id)."""
     return f"{node_id}:r{round_id}:s{seed}".encode("utf-8")
+
+
+def sized_payload_factory(num_bytes: int) -> Callable[[str, int, int], bytes]:
+    """Builds a deterministic random-byte payload generator of exact byte length."""
+    if num_bytes < 0:
+        raise ValueError(f"num_bytes must be >= 0, got {num_bytes}.")
+
+    def _factory(node_id: str, round_id: int, seed: int) -> bytes:
+        rng = random.Random(f"{seed}:{node_id}:{round_id}:{num_bytes}")
+        return rng.randbytes(num_bytes)
+
+    return _factory
 
 
 class _PeerServicer(PeerNodeServiceServicer):
@@ -84,9 +108,11 @@ class PeerNode:
         seed: int = 42,
         policy: TransportPolicy | None = None,
         payload_fn: Callable[[str, int, int], bytes] | None = None,
+        payload_bytes: int | None = None,
         extra_out_neighbors: Sequence[str] = (),
         max_workers: int = 8,
-        rpc_timeout: float = 10.0,
+        rpc_timeout: float = 60.0,
+        max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
     ) -> None:
         self.node_id = str(node_id)
         self.matrix = matrix
@@ -95,10 +121,16 @@ class PeerNode:
         self.port = int(port)
         self.seed = int(seed)
         self.policy: TransportPolicy = policy if policy is not None else NoOpTransportPolicy()
-        self.payload_fn = payload_fn if payload_fn is not None else default_payload_factory
+        if payload_fn is not None:
+            self.payload_fn = payload_fn
+        elif payload_bytes is not None:
+            self.payload_fn = sized_payload_factory(int(payload_bytes))
+        else:
+            self.payload_fn = default_payload_factory
         self._extra_out_neighbors = tuple(str(x) for x in extra_out_neighbors)
         self._max_workers = max_workers
         self.rpc_timeout = float(rpc_timeout)
+        self.max_message_bytes = int(max_message_bytes)
 
         self.out_neighbors: tuple[str, ...] = self.matrix.out_neighbors(self.node_id)
         self.ledger = MessageLedger()
@@ -116,7 +148,10 @@ class PeerNode:
 
     def start(self) -> str:
         """Starts the gRPC PeerNodeService server and marks node ready."""
-        self._server = grpc.server(futures.ThreadPoolExecutor(max_workers=self._max_workers))
+        self._server = grpc.server(
+            futures.ThreadPoolExecutor(max_workers=self._max_workers),
+            options=grpc_message_options(self.max_message_bytes),
+        )
         add_PeerNodeServiceServicer_to_server(_PeerServicer(self), self._server)
         self.listening_port = self._server.add_insecure_port(f"{self.host}:{self.port}")
         self._server.start()
@@ -175,7 +210,10 @@ class PeerNode:
                 direction="sent",
             )
 
-            with grpc.insecure_channel(peer_addr) as channel:
+            with grpc.insecure_channel(
+                peer_addr,
+                options=grpc_message_options(self.max_message_bytes),
+            ) as channel:
                 stub = PeerNodeServiceStub(channel)
                 ack = stub.DeliverMessage(
                     PeerMessage(

@@ -35,11 +35,12 @@ class RoundHarness:
         self,
         matrix: TopologyMatrix,
         address_book: Mapping[str, str],
-        rpc_timeout: float = 10.0,
+        rpc_timeout: float = 60.0,
     ) -> None:
         self.matrix = matrix
         self.address_book = dict(address_book)
         self.rpc_timeout = float(rpc_timeout)
+        self.round_durations: dict[int, float] = {}
 
     def wait_until_ready(self, timeout: float = 15.0, poll_interval: float = 0.05) -> None:
         """Blocks until every node in the matrix reports Ready == True."""
@@ -77,7 +78,9 @@ class RoundHarness:
             raise ValueError(f"rounds must be >= 1, got {rounds}.")
 
         node_ids = list(self.matrix.node_ids)
+        self.round_durations = {}
         for round_id in range(1, rounds + 1):
+            t0 = time.perf_counter()
             with futures.ThreadPoolExecutor(max_workers=len(node_ids)) as executor:
                 fut_to_nid = {
                     executor.submit(self._trigger_node_round, nid, round_id): nid
@@ -90,6 +93,7 @@ class RoundHarness:
                         raise RuntimeError(
                             f"Node {nid} failed in round {round_id}: {resp.message}"
                         )
+            self.round_durations[round_id] = time.perf_counter() - t0
 
         return self.collect_ledger()
 

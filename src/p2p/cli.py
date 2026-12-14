@@ -66,6 +66,7 @@ def _cmd_node(args: argparse.Namespace) -> None:
         host=args.host,
         port=args.port,
         seed=args.seed,
+        payload_bytes=args.payload_bytes,
     )
     node.start()
 
@@ -86,13 +87,19 @@ def _cmd_harness(args: argparse.Namespace) -> None:
     else:
         address_book = docker_address_book(matrix, args.port)
 
-    harness = RoundHarness(matrix=matrix, address_book=address_book)
+    harness = RoundHarness(
+        matrix=matrix,
+        address_book=address_book,
+        rpc_timeout=args.rpc_timeout,
+    )
     harness.wait_until_ready(timeout=args.ready_timeout)
     ledger = harness.run_rounds(rounds=args.rounds)
     assert_edge_confinement(ledger, matrix)
 
     out_path = ledger.save_json(args.output)
     print(format_ledger_table(ledger))
+    for r_id, secs in sorted(harness.round_durations.items()):
+        print(f"Round {r_id} duration: {secs:.4f}s")
     print(f"\nSaved ledger to {out_path}")
 
 
@@ -124,6 +131,7 @@ def _cmd_gen_compose(args: argparse.Namespace) -> None:
         dest_path=args.output,
         rounds=args.rounds,
         node_port=args.port,
+        payload_bytes=args.payload_bytes,
     )
     print(f"Wrote docker-compose for {matrix.num_nodes} nodes to {dest}")
 
@@ -138,6 +146,7 @@ def main() -> None:
     p_node.add_argument("--host", default="0.0.0.0")
     p_node.add_argument("--port", type=int, default=50051)
     p_node.add_argument("--seed", type=int, default=42)
+    p_node.add_argument("--payload-bytes", type=int, default=None)
     p_node.add_argument("--peers-json", default=None)
     p_node.set_defaults(func=_cmd_node)
 
@@ -146,6 +155,7 @@ def main() -> None:
     p_harness.add_argument("--rounds", type=int, default=2)
     p_harness.add_argument("--port", type=int, default=50051)
     p_harness.add_argument("--ready-timeout", type=float, default=30.0)
+    p_harness.add_argument("--rpc-timeout", type=float, default=60.0)
     p_harness.add_argument("--peers-json", default=None)
     p_harness.add_argument("--output", default="reports/p2p/comm_ledger.json")
     p_harness.set_defaults(func=_cmd_harness)
@@ -165,6 +175,7 @@ def main() -> None:
     p_gen_c.add_argument("--matrix", required=True)
     p_gen_c.add_argument("--rounds", type=int, default=2)
     p_gen_c.add_argument("--port", type=int, default=50051)
+    p_gen_c.add_argument("--payload-bytes", type=int, default=None)
     p_gen_c.add_argument("--output", default="docker-compose.yml")
     p_gen_c.set_defaults(func=_cmd_gen_compose)
 
