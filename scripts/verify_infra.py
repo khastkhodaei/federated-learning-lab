@@ -139,7 +139,7 @@ def _run_docker_scalar_case(
     x0: list[float],
     rounds: int,
     compose_name: str,
-    build: bool = False,
+    build: bool = True,
 ) -> tuple[bool, str, list[str], dict[str, float]]:
     cmds: list[str] = []
     compose_file = WORK_DIR / compose_name
@@ -189,6 +189,10 @@ def _run_docker_scalar_case(
             f"up_rc={up_proc.returncode}, harness_exit={harness_exit}, "
             f"all_exited_zero={all_exited_zero} ({len(ps_records)} containers)"
         )
+        if up_proc.returncode != 0 and up_proc.stderr:
+            err_lines = [line.strip() for line in up_proc.stderr.splitlines() if line.strip()]
+            if err_lines:
+                detail += f"; stderr={err_lines[-1]}"
         return ok, detail, cmds, observed
     finally:
         _compose_down(compose_file, cmds)
@@ -320,7 +324,7 @@ def check_f_docker_multi_graph_matrix_ledger_numpy() -> CheckResult:
             x0=x0,
             rounds=rounds,
             compose_name=f"compose_f_{idx}.yml",
-            build=False,
+            build=True,
         )
         all_cmds.extend(run_cmds)
 
