@@ -282,3 +282,193 @@ def test_repeated_concurrent_20_clients_stress_inprocess() -> None:
             for t in transports:
                 t.close()
             server.stop(grace=0)
+
+
+def _wait_for_stderr_line(
+    proc: subprocess.Popen[str], target: str, timeout: float = 20.0
+) -> list[str]:
+    """Reads stderr lines until `target` appears without blocking past timeout."""
+    assert proc.stderr is not None
+    collected: list[str] = []
+    found = threading.Event()
+
+    def _reader() -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            collected.append(line)
+            if target in line:
+                found.set()
+
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    if not found.wait(timeout=timeout):
+        raise TimeoutError(f"Timed out waiting for {target!r} in stderr:\n{''.join(collected)}")
+    return collected
+
+
+def test_run_server_strict_default_aborts_on_client_failure_and_logs_failed_clients(
+    tmp_path: Path,
+) -> None:
+    """Default run_server.py must exit non-zero on client drop and record failed_clients per round."""
+    import json
+
+    port = _reserve_free_port()
+    srv_ledger = tmp_path / "strict_ledger.json"
+    repo_root = Path(__file__).resolve().parent.parent
+
+    def _start_client(idx: int) -> subprocess.Popen[str]:
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "run_client.py",
+                "--no-ml",
+                "--id",
+                str(idx),
+                "--server",
+                f"127.0.0.1:{port}",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--register-timeout",
+                "15.0",
+                "--idle-timeout",
+                "5.0",
+            ],
+            cwd=repo_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    c0 = _start_client(0)
+    c1 = _start_client(1)
+    srv = subprocess.Popen(
+        [
+            sys.executable,
+            "run_server.py",
+            "--no-ml",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--clients",
+            "2",
+            "--rounds",
+            "12",
+            "--payload-bytes",
+            "2097152",
+            "--round-timeout",
+            "1.5",
+            "--register-wait-timeout",
+            "20.0",
+            "--ledger-output",
+            str(srv_ledger),
+        ],
+        cwd=repo_root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        err_lines = _wait_for_stderr_line(srv, "Comm round 1/", timeout=20.0)
+        c1.kill()
+        c1.wait(timeout=5)
+        srv.wait(timeout=30)
+        srv_out = srv.stdout.read() if srv.stdout else ""
+        combined = srv_out + "\n" + "".join(err_lines)
+        assert srv.returncode != 0, f"Expected non-zero abort exit in strict mode, got 0\n{combined}"
+        assert "client_1" in combined
+
+        saved = json.loads(srv_ledger.read_text(encoding="utf-8"))
+        rounds = saved.get("rounds", [])
+        assert rounds, f"Expected 'rounds' with failed_clients in {srv_ledger}"
+        assert any("client_1" in r.get("failed_clients", {}) for r in rounds)
+    finally:
+        for proc in (srv, c0, c1):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def test_run_server_allow_client_failures_continues_and_records_failed_clients(
+    tmp_path: Path,
+) -> None:
+    """Explicit --allow-client-failures continues with survivors and records failed_clients per round."""
+    import json
+
+    port = _reserve_free_port()
+    srv_ledger = tmp_path / "perm_ledger.json"
+    repo_root = Path(__file__).resolve().parent.parent
+
+    def _start_client(idx: int) -> subprocess.Popen[str]:
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "run_client.py",
+                "--no-ml",
+                "--id",
+                str(idx),
+                "--server",
+                f"127.0.0.1:{port}",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--register-timeout",
+                "15.0",
+                "--idle-timeout",
+                "5.0",
+            ],
+            cwd=repo_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    c0 = _start_client(0)
+    c1 = _start_client(1)
+    srv = subprocess.Popen(
+        [
+            sys.executable,
+            "run_server.py",
+            "--no-ml",
+            "--allow-client-failures",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--clients",
+            "2",
+            "--rounds",
+            "6",
+            "--payload-bytes",
+            "2097152",
+            "--round-timeout",
+            "1.5",
+            "--register-wait-timeout",
+            "20.0",
+            "--ledger-output",
+            str(srv_ledger),
+        ],
+        cwd=repo_root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_stderr_line(srv, "Comm round 1/", timeout=20.0)
+        c1.kill()
+        c1.wait(timeout=5)
+        srv.wait(timeout=30)
+        assert srv.returncode == 0, f"Expected rc=0 with --allow-client-failures (got {srv.returncode})"
+
+        saved = json.loads(srv_ledger.read_text(encoding="utf-8"))
+        rounds = saved.get("rounds", [])
+        assert len(rounds) == 6
+        assert any("client_1" in r.get("failed_clients", {}) for r in rounds)
+    finally:
+        for proc in (srv, c0, c1):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)

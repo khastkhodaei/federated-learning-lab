@@ -97,13 +97,20 @@ class StarCommLedger:
         with self._lock:
             return list(self._entries)
 
-    def save_json(self, path: str | Path) -> Path:
-        """Writes all recorded entries to JSON on disk."""
+    def save_json(
+        self,
+        path: str | Path,
+        rounds: Sequence[dict[str, Any]] | None = None,
+    ) -> Path:
+        """Writes all recorded entries (and optional per-round metadata) to JSON on disk."""
         dest = Path(path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         snapshot = [asdict(item) for item in self.entries()]
+        payload: dict[str, Any] = {"entries": snapshot}
+        if rounds is not None:
+            payload["rounds"] = list(rounds)
         with open(dest, "w", encoding="utf-8") as f:
-            json.dump({"entries": snapshot}, f, indent=2)
+            json.dump(payload, f, indent=2)
         return dest
 
 

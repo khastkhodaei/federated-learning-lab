@@ -52,3 +52,21 @@ def test_centralized_compose_shared_bridge_opt_out() -> None:
     assert data["services"]["server"]["networks"] == ["central_net"]
     assert data["services"]["client_0"]["networks"] == ["central_net"]
     assert data["services"]["client_1"]["networks"] == ["central_net"]
+
+
+def test_centralized_compose_strict_default_and_pool_limit() -> None:
+    """Strict failure policy must be default; >30 isolated clients must fail with pool guidance."""
+    import pytest
+
+    strict = build_centralized_compose_dict(num_clients=2)
+    assert "--allow-client-failures" not in strict["services"]["server"]["command"]
+
+    permissive = build_centralized_compose_dict(num_clients=2, allow_client_failures=True)
+    assert "--allow-client-failures" in permissive["services"]["server"]["command"]
+
+    with pytest.raises(ValueError, match="default-address-pools"):
+        build_centralized_compose_dict(num_clients=31, isolate_clients=True)
+
+    # Non-isolated bridge opt-out is not blocked at 31 clients
+    non_iso = build_centralized_compose_dict(num_clients=31, isolate_clients=False)
+    assert len(non_iso["services"]) == 32

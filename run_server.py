@@ -251,6 +251,11 @@ def main() -> None:
         default=None,
         help="Optional JSON path to save server-side Star communication ledger",
     )
+    parser.add_argument(
+        "--allow-client-failures",
+        action="store_true",
+        help="Continue with surviving clients when a client fails or times out in a round",
+    )
     args = parser.parse_args()
 
     # Load defaults from unified config file if available (skip heavy ML config imports in --no-ml mode)
@@ -408,6 +413,7 @@ def main() -> None:
             break
         stop_event.wait(timeout=0.2)
 
+    round_summaries: list[dict[str, Any]] = []
     try:
         if exit_code == 0 and not stop_event.is_set() and args.no_ml:
             for r in range(1, settings.rounds + 1):
@@ -425,6 +431,13 @@ def main() -> None:
                 )
                 elapsed = time.monotonic() - start_time
                 report = server.last_round_report
+                failed_clients = dict(report.failed_nodes) if report is not None else {}
+                round_summaries.append({
+                    "round_id": r,
+                    "outcome": report.outcome if report is not None else "unknown",
+                    "responded_clients": list(report.responded_nodes) if report is not None else [],
+                    "failed_clients": failed_clients,
+                })
                 ok_resps = [
                     res for res in responses if res.success and res.weights == payload
                 ]
@@ -438,6 +451,14 @@ def main() -> None:
                     expected_sha[:12],
                     report.summary() if report is not None else "none",
                 )
+                if failed_clients and not args.allow_client_failures:
+                    logger.error(
+                        "Aborting run in round %d due to client failure(s) (pass --allow-client-failures to continue): failed_clients=%s",
+                        r,
+                        failed_clients,
+                    )
+                    exit_code = 1
+                    break
                 if report is not None and report.outcome == "terminated_no_survivors":
                     logger.error("Terminating server: %s", report.summary())
                     exit_code = 1
@@ -518,6 +539,8 @@ def main() -> None:
                     global_loss = round(global_metrics.get("loss", 0.0), 4)
 
                 fairness = compute_fairness_metrics(client_test_accs)
+                report = server.last_round_report
+                failed_clients = dict(report.failed_nodes) if report is not None else {}
 
                 round_history.append({
                     "round": r,
@@ -530,6 +553,13 @@ def main() -> None:
                     "std_local_test_accuracy": round(fairness["std"], 4),
                     "worst_10_local_accuracy": round(fairness["worst_10"], 4),
                     "client_metrics": client_metrics,
+                    "failed_clients": failed_clients,
+                })
+                round_summaries.append({
+                    "round_id": r,
+                    "outcome": report.outcome if report is not None else "unknown",
+                    "responded_clients": list(report.responded_nodes) if report is not None else [],
+                    "failed_clients": failed_clients,
                 })
 
                 logger.info(
@@ -544,37 +574,51 @@ def main() -> None:
                     fairness["std"] * 100,
                     fairness["worst_10"] * 100,
                 )
+                if failed_clients and not args.allow_client_failures:
+                    logger.error(
+                        "Aborting run in round %d due to client failure(s) (pass --allow-client-failures to continue): failed_clients=%s",
+                        r,
+                        failed_clients,
+                    )
+                    exit_code = 1
+                    break
+                if report is not None and report.outcome == "terminated_no_survivors":
+                    logger.error("Terminating server in round %d: %s", r, report.summary())
+                    exit_code = 1
+                    break
                 logger.info(
                     "%s aggregation complete. Global model updated for round %d.",
                     strategy.__class__.__name__,
                     r,
                 )
 
-            print("\n" + "=" * 65)
-            logger.info(
-                "All %d federated training rounds completed successfully!", settings.rounds
-            )
-            print("=" * 65 + "\n")
+            if round_history:
+                if exit_code == 0:
+                    print("\n" + "=" * 65)
+                    logger.info(
+                        "All %d federated training rounds completed successfully!", settings.rounds
+                    )
+                    print("=" * 65 + "\n")
 
-            artifacts = save_baseline_report(
-                baseline_name=settings.baseline,
-                round_history=round_history,
-                output_dir=settings.report_dir,
-                configured_device=resolve_device(settings.device),
-            )
-            logger.info("Baseline report artifacts generated successfully:")
-            logger.info("  [Metrics JSON]    %s", artifacts["metrics_json"])
-            logger.info("  [Loss Curve]          %s", artifacts["loss_curve"])
-            logger.info("  [Accuracy Curves]     %s", artifacts["accuracy_curves"])
-            logger.info("  [Client Dispersion]   %s", artifacts["client_dispersion"])
-            logger.info("  [Round Duration]      %s", artifacts["round_duration"])
+                artifacts = save_baseline_report(
+                    baseline_name=settings.baseline,
+                    round_history=round_history,
+                    output_dir=settings.report_dir,
+                    configured_device=resolve_device(settings.device),
+                )
+                logger.info("Baseline report artifacts generated successfully:")
+                logger.info("  [Metrics JSON]    %s", artifacts["metrics_json"])
+                logger.info("  [Loss Curve]          %s", artifacts["loss_curve"])
+                logger.info("  [Accuracy Curves]     %s", artifacts["accuracy_curves"])
+                logger.info("  [Client Dispersion]   %s", artifacts["client_dispersion"])
+                logger.info("  [Round Duration]      %s", artifacts["round_duration"])
 
     except KeyboardInterrupt:
         logger.info("Stopping server...")
     finally:
         server.stop(grace=2)
         if ledger is not None and args.ledger_output:
-            ledger.save_json(args.ledger_output)
+            ledger.save_json(args.ledger_output, rounds=round_summaries)
         logger.info("Server shutdown complete.")
     if exit_code != 0:
         sys.exit(exit_code)

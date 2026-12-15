@@ -27,10 +27,17 @@ def build_centralized_compose_dict(
     image_name: str = DEFAULT_CENTRALIZED_IMAGE,
     depends_on_server: bool = False,
     isolate_clients: bool = True,
+    allow_client_failures: bool = False,
 ) -> dict[str, Any]:
     """Builds a Docker Compose dictionary for centralized Star infrastructure runs."""
     if num_clients < 1:
         raise ValueError(f"num_clients must be >= 1, got {num_clients}.")
+    if isolate_clients and num_clients > 30:
+        raise ValueError(
+            f"isolate_clients=True requires {num_clients} bridge networks, which can exceed "
+            "Docker's default ~31-network address-pool limit for N > 30. Configure larger "
+            "default-address-pools in Docker daemon.json or pass isolate_clients=False."
+        )
 
     if isolate_clients:
         server_networks = [f"star_net_{i}" for i in range(num_clients)]
@@ -42,6 +49,33 @@ def build_centralized_compose_dict(
         server_networks = ["central_net"]
         networks_cfg = {"central_net": {"driver": "bridge"}}
 
+    server_cmd = [
+        "run_server.py",
+        "--no-ml",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        str(int(server_port)),
+        "--clients",
+        str(int(num_clients)),
+        "--rounds",
+        str(int(rounds)),
+        "--payload-bytes",
+        str(int(payload_bytes)),
+        "--round-timeout",
+        str(float(round_timeout)),
+        "--register-wait-timeout",
+        str(float(register_wait_timeout)),
+        "--max-message-bytes",
+        str(int(max_message_bytes)),
+        "--seed",
+        str(int(seed)),
+        "--ledger-output",
+        f"{ledger_container_dir}/server_ledger.json",
+    ]
+    if allow_client_failures:
+        server_cmd.append("--allow-client-failures")
+
     services: dict[str, Any] = {
         "server": {
             "image": image_name,
@@ -49,30 +83,7 @@ def build_centralized_compose_dict(
             "hostname": "server",
             "init": True,
             "restart": "no",
-            "command": [
-                "run_server.py",
-                "--no-ml",
-                "--host",
-                "0.0.0.0",
-                "--port",
-                str(int(server_port)),
-                "--clients",
-                str(int(num_clients)),
-                "--rounds",
-                str(int(rounds)),
-                "--payload-bytes",
-                str(int(payload_bytes)),
-                "--round-timeout",
-                str(float(round_timeout)),
-                "--register-wait-timeout",
-                str(float(register_wait_timeout)),
-                "--max-message-bytes",
-                str(int(max_message_bytes)),
-                "--seed",
-                str(int(seed)),
-                "--ledger-output",
-                f"{ledger_container_dir}/server_ledger.json",
-            ],
+            "command": server_cmd,
             "volumes": [f"{ledger_host_dir}:{ledger_container_dir}"],
             "networks": server_networks,
         }
@@ -145,6 +156,7 @@ def write_centralized_compose_file(
     image_name: str = DEFAULT_CENTRALIZED_IMAGE,
     depends_on_server: bool = False,
     isolate_clients: bool = True,
+    allow_client_failures: bool = False,
 ) -> Path:
     """Writes a centralized Star Docker Compose YAML file to disk."""
     compose_data = build_centralized_compose_dict(
@@ -164,6 +176,7 @@ def write_centralized_compose_file(
         image_name=image_name,
         depends_on_server=depends_on_server,
         isolate_clients=isolate_clients,
+        allow_client_failures=allow_client_failures,
     )
     dest = Path(dest_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
