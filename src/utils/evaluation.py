@@ -62,7 +62,12 @@ def aggregate_client_round_metrics(
     weighted_loss_sum = 0.0
     loss_samples = 0
 
-    for res in responses:
+    ordered_responses = sorted(
+        responses,
+        key=lambda r: str(getattr(r, "node_id", "unknown")),
+    )
+
+    for res in ordered_responses:
         if not getattr(res, "success", True):
             continue
 

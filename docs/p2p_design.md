@@ -239,6 +239,16 @@ Recorded on commit `0f50681` using current `run_simulation.py` on CPU (`syntheti
 - **Round 1:** `total_samples=96`, `avg_client_loss=4.609`, `global_accuracy=null`, `global_on_local_accuracy=null`, `mean_local_accuracy=2.08` (`personalized_pre_agg`), `client_accuracies=[0.0, 6.25, 0.0]`
 - **Round 2:** `total_samples=96`, `avg_client_loss=4.5671`, `global_accuracy=null`, `global_on_local_accuracy=null`, `mean_local_accuracy=5.21` (`personalized_pre_agg`), `client_accuracies=[3.12, 0.0, 12.5]`
 
+### Updated Golden Master (After Deterministic `node_id` Ordering Fix)
+*Commit `0f50681` recorded `client_accuracies` in `as_completed` arrival order; below are the canonical `node_id`-keyed values verified deterministic across repeat runs (`final_model_weights` SHA-256 and losses unchanged bitwise from `0f50681`):*
+
+- **`fedavg`** (`final_model_weights` SHA-256: `a41e0935606ca6782992effe614056e42a4992653a4605bd225ff047e7658c37`):
+  - **Round 1:** `weighted_loss=4.609`, `client_metrics={client_0: 0.0, client_1: 0.0, client_2: 0.0625}` (`client_accuracies=[0.0, 0.0, 6.25]`)
+  - **Round 2:** `weighted_loss=4.5947`, `client_metrics={client_0: 0.0312, client_1: 0.0, client_2: 0.0625}` (`client_accuracies=[3.12, 0.0, 6.25]`)
+- **`local_only`** (`final_model_weights` SHA-256: `01802e08e827dfeba674451ba4b2ac47fee56375fa56ecab168ac9913592401e`):
+  - **Round 1:** `weighted_loss=4.609`, `client_metrics={client_0: 0.0, client_1: 0.0, client_2: 0.0625}` (`client_accuracies=[0.0, 0.0, 6.25]`)
+  - **Round 2:** `weighted_loss=4.5671`, `client_metrics={client_0: 0.0312, client_1: 0.0, client_2: 0.125}` (`client_accuracies=[3.12, 0.0, 12.5]`)
+
 *(Note: After the refactor, `local_only` and `fedavg` global/local accuracies will be compared against this baseline; any intentional change from fixing `pre_agg` -> `post_agg` evaluation or optimizer state must be explicitly accounted for.)*
 
 ---

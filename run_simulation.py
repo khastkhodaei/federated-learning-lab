@@ -426,6 +426,11 @@ def run_federated_simulation(
                 "local_accuracy_type": local_acc_type,
                 "majority_class_accuracy": round(majority_class_acc * 100, 2),
                 "client_accuracies": [round(a * 100, 2) for a in client_accs],
+                "client_metrics": {
+                    nid: {"test_accuracy": entry["test_accuracy"]}
+                    for nid, entry in sorted(agg_metrics["client_metrics"].items())
+                    if "test_accuracy" in entry
+                },
             }
 
             # If pFedGraph, record adjacency matrix
@@ -457,8 +462,10 @@ def run_federated_simulation(
                 "majority_class_accuracy": r_rec.get("majority_class_accuracy", 0.0) / 100.0,
                 "std_local_test_accuracy": float(np.std(c_accs)) if c_accs else 0.0,
                 "worst_10_local_accuracy": float(np.percentile(c_accs, 10)) if c_accs else local_val,
-                "client_metrics": {
-                    f"client_{idx}": {"test_accuracy": ca} for idx, ca in enumerate(c_accs)
+                "client_metrics": r_rec.get("client_metrics")
+                or {
+                    f"client_{idx}": {"test_accuracy": ca}
+                    for idx, ca in enumerate(c_accs)
                 },
             }
             if "adjacency_matrix" in r_rec:
