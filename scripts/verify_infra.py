@@ -111,18 +111,47 @@ def _compose_down(compose_file: Path, cmds: list[str]) -> None:
 def check_a_git_clean_and_tagged() -> CheckResult:
     cmds: list[str] = []
     status_cmd = ["git", "status", "--porcelain"]
-    tag_cmd = ["git", "tag", "--points-at", "HEAD"]
-    cmds.extend([" ".join(status_cmd), " ".join(tag_cmd)])
+    tag_list_cmd = ["git", "tag", "--list", "p2p-infra*", "--sort=-v:refname"]
+    cmds.extend([" ".join(status_cmd), " ".join(tag_list_cmd)])
 
     status_proc = _run_cmd(status_cmd)
-    tag_proc = _run_cmd(tag_cmd)
+    tag_proc = _run_cmd(tag_list_cmd)
     dirty_lines = [line for line in status_proc.stdout.splitlines() if line.strip()]
-    tags = [t.strip() for t in tag_proc.stdout.splitlines() if t.strip()]
-    p2p_tags = [t for t in tags if t.startswith("p2p-infra")]
+    p2p_tags = [t.strip() for t in tag_proc.stdout.splitlines() if t.strip()]
 
-    passed = (len(dirty_lines) == 0) and (len(p2p_tags) > 0)
-    details = f"dirty={len(dirty_lines)}, head_tags={tags}"
-    return CheckResult("a. Git clean & HEAD p2p-infra tag", passed, details, cmds)
+    latest_tag = p2p_tags[0] if p2p_tags else ""
+    is_ancestor = False
+    diff_lines: list[str] = []
+    if latest_tag:
+        anc_cmd = ["git", "merge-base", "--is-ancestor", latest_tag, "HEAD"]
+        diff_cmd = [
+            "git",
+            "diff",
+            "--stat",
+            latest_tag,
+            "HEAD",
+            "--",
+            "src/p2p",
+            "tests/test_p2p_*.py",
+            "Dockerfile",
+            "docker-compose.yml",
+        ]
+        cmds.extend([" ".join(anc_cmd), " ".join(diff_cmd)])
+        is_ancestor = _run_cmd(anc_cmd).returncode == 0
+        diff_proc = _run_cmd(diff_cmd)
+        diff_lines = [line for line in diff_proc.stdout.splitlines() if line.strip()]
+
+    passed = (
+        len(dirty_lines) == 0
+        and bool(latest_tag)
+        and is_ancestor
+        and len(diff_lines) == 0
+    )
+    details = (
+        f"dirty={len(dirty_lines)}, latest_tag={latest_tag!r}, "
+        f"ancestor={is_ancestor}, p2p_diff_lines={len(diff_lines)}"
+    )
+    return CheckResult("a. Git clean & ancestor p2p-infra tag", passed, details, cmds)
 
 
 def check_b_pytest_p2p() -> CheckResult:
