@@ -100,7 +100,10 @@ def _compose_down(compose_file: Path, cmds: list[str]) -> None:
 
 
 def _merge_ledgers(ledger_dir: Path, num_clients: int) -> list[StarLedgerEntry]:
-    merged = load_star_ledger(ledger_dir / "server_ledger.json")
+    srv_path = ledger_dir / "server_ledger.json"
+    if not srv_path.is_file():
+        return []
+    merged = load_star_ledger(srv_path)
     for i in range(num_clients):
         p = ledger_dir / f"client_{i}_ledger.json"
         if p.is_file():
@@ -142,13 +145,24 @@ def _live_container_network(container_name: str, cmds: list[str]) -> str:
 
 def check_a_docker_build() -> CheckResult:
     cmds: list[str] = []
+    build_args = [
+        "docker",
+        "build",
+        "--pull=false",
+        "-f",
+        "Dockerfile.centralized",
+        "-t",
+        DEFAULT_CENTRALIZED_IMAGE,
+        ".",
+    ]
     proc = _run_cmd(
-        ["docker", "build", "-f", "Dockerfile.centralized", "-t", DEFAULT_CENTRALIZED_IMAGE, "."],
+        build_args,
         cmds,
         timeout=300.0,
     )
     ok = proc.returncode == 0
-    detail = f"image={DEFAULT_CENTRALIZED_IMAGE}, rc={proc.returncode}"
+    flags_str = " ".join(build_args[2:])
+    detail = f"image={DEFAULT_CENTRALIZED_IMAGE}, flags='{flags_str}', rc={proc.returncode}"
     if not ok:
         detail += f", stderr={proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else ''}"
     return CheckResult("a. Build dedicated centralized Docker image", "PASS" if ok else "FAIL", detail, cmds)
@@ -159,14 +173,18 @@ def check_b_pytest_suite() -> CheckResult:
     proc = _run_cmd([sys.executable, "-m", "pytest", *CENTRALIZED_PYTEST_FILES, "-q"], cmds, timeout=300.0)
     summary_line = ""
     for line in reversed(proc.stdout.splitlines()):
-        if "passed" in line or "failed" in line or "error" in line:
+        if "passed" in line or "failed" in line or "error" in line or "skipped" in line:
             summary_line = line.strip()
             break
-    ok = proc.returncode == 0
+    has_skipped = "skipped" in summary_line.lower()
+    ok = proc.returncode == 0 and not has_skipped
+    detail = summary_line or f"rc={proc.returncode}"
+    if has_skipped:
+        detail += " (0 skipped required)"
     return CheckResult(
         "b. Centralized pytest infrastructure & chaos suites",
         "PASS" if ok else "FAIL",
-        summary_line or f"rc={proc.returncode}",
+        detail,
         cmds,
     )
 
@@ -210,6 +228,10 @@ def _run_docker_scale_case(
         all_zero = len(ps_records) == num_clients + 1 and all(
             r.get("State") == "exited" and r.get("ExitCode") == 0 for r in ps_records
         )
+
+        if up.returncode != 0 and not (run_dir / "server_ledger.json").is_file():
+            err_tail = up.stderr.strip().splitlines()[-1] if up.stderr.strip() else ""
+            return False, f"{num_clients}c/{rounds}r/{payload_bytes}B: up_rc={up.returncode}, stderr={err_tail}", cmds
 
         merged = _merge_ledgers(run_dir, num_clients)
         allowed = {f"client_{i}" for i in range(num_clients)}
@@ -318,6 +340,13 @@ def check_e_large_payloads_docker() -> CheckResult:
 
 def check_f_docker_network_and_isolation_audit() -> CheckResult:
     cmds: list[str] = []
+    try:
+        return _run_check_f_impl(cmds)
+    except Exception as err:  # noqa: BLE001
+        return CheckResult("f. Docker network L3 & Star isolation audit", "FAIL", f"{type(err).__name__}: {err}", cmds)
+
+
+def _run_check_f_impl(cmds: list[str]) -> CheckResult:
 
     # f1: Negative contrast on unsegmented shared bridge (proves bridge_icc allows client->client TCP)
     shared_dir = WORK_DIR / "iso_shared_baseline"
@@ -460,9 +489,66 @@ def check_f_docker_network_and_isolation_audit() -> CheckResult:
         _compose_down(compose_file, cmds)
 
 
+def _load_failed_clients_by_round(ledger_dir: Path) -> list[dict[str, str]]:
+    ledger_path = ledger_dir / "server_ledger.json"
+    if not ledger_path.is_file():
+        return []
+    raw = json.loads(ledger_path.read_text(encoding="utf-8"))
+    return [dict(r.get("failed_clients", {})) for r in raw.get("rounds", [])]
+
+
 def check_g_client_failures_and_unresponsive_pause() -> CheckResult:
     cmds: list[str] = []
-    # g1: kill client_2, stop client_1, network-disconnect client_3
+    try:
+        return _run_check_g_impl(cmds)
+    except Exception as err:  # noqa: BLE001
+        return CheckResult("g. Docker client failures (strict abort + allow-failures)", "FAIL", f"{type(err).__name__}: {err}", cmds)
+
+
+def _run_check_g_impl(cmds: list[str]) -> CheckResult:
+
+    # g0: strict default (no --allow-client-failures) must abort non-zero on killed client
+    run_dir_0 = WORK_DIR / "strict_abort_client"
+    if run_dir_0.exists():
+        shutil.rmtree(run_dir_0)
+    run_dir_0.mkdir(parents=True, exist_ok=True)
+    compose_0 = run_dir_0 / "compose_strict_abort.yml"
+    write_centralized_compose_file(
+        dest_path=compose_0,
+        num_clients=4,
+        rounds=10,
+        payload_bytes=8 * 1024 * 1024,
+        round_timeout=2.5,
+        idle_timeout=120.0,
+        ledger_host_dir="./reports/verify_centralized/strict_abort_client",
+        depends_on_server=True,
+        allow_client_failures=False,
+    )
+    try:
+        _run_cmd([*_compose_base(compose_0), "up", "-d"], cmds)
+        _wait_for_server_log("central_server", "Comm round 1/10", timeout=45.0)
+        _run_cmd(["docker", "kill", "central_client_2"], cmds)
+
+        wait_proc_0 = _run_cmd(["docker", "wait", "central_server"], cmds, timeout=60.0)
+        srv_rc_0 = int(wait_proc_0.stdout.strip() or "-1")
+        logs_0 = _run_cmd(["docker", "logs", "central_server"], cmds)
+        srv_logs_0 = (logs_0.stdout or "") + "\n" + (logs_0.stderr or "")
+        _run_cmd([*_compose_base(compose_0), "stop", "-t", "5"], cmds)
+        ps_0 = _compose_ps(compose_0, cmds)
+        statuses_0 = {r.get("Name"): f"{r.get('State')}({r.get('ExitCode')})" for r in ps_0}
+        any_running_0 = any(r.get("State") == "running" for r in ps_0)
+        fc_0 = _load_failed_clients_by_round(run_dir_0)
+        g0_ok = (
+            srv_rc_0 != 0
+            and not any_running_0
+            and "Aborting run in round" in srv_logs_0
+            and "client_2" in srv_logs_0
+            and any("client_2" in fc for fc in fc_0)
+        )
+    finally:
+        _compose_down(compose_0, cmds)
+
+    # g1: explicit --allow-client-failures with kill, stop, and network disconnect
     run_dir_1 = WORK_DIR / "fail_clients"
     if run_dir_1.exists():
         shutil.rmtree(run_dir_1)
@@ -477,6 +563,7 @@ def check_g_client_failures_and_unresponsive_pause() -> CheckResult:
         idle_timeout=120.0,
         ledger_host_dir="./reports/verify_centralized/fail_clients",
         depends_on_server=True,
+        allow_client_failures=True,
     )
     try:
         _run_cmd([*_compose_base(compose_1), "up", "-d"], cmds)
@@ -496,18 +583,18 @@ def check_g_client_failures_and_unresponsive_pause() -> CheckResult:
         ps_1 = _compose_ps(compose_1, cmds)
         statuses_1 = {r.get("Name"): f"{r.get('State')}({r.get('ExitCode')})" for r in ps_1}
         any_running_1 = any(r.get("State") == "running" for r in ps_1)
+        fc_1 = _load_failed_clients_by_round(run_dir_1)
+        recorded_failed_1 = {k for fc in fc_1 for k in fc}
         g1_reported = (
             "continued_with_survivors" in srv_logs_1
             and "client_0" in srv_logs_1
-            and "client_1" in srv_logs_1
-            and "client_2" in srv_logs_1
-            and "client_3" in srv_logs_1
+            and {"client_1", "client_2", "client_3"}.issubset(recorded_failed_1)
         )
         g1_ok = srv_rc_1 == 0 and not any_running_1 and g1_reported
     finally:
         _compose_down(compose_1, cmds)
 
-    # g2: unresponsive alive client via docker pause
+    # g2: explicit --allow-client-failures with unresponsive alive client via docker pause
     run_dir_2 = WORK_DIR / "pause_client"
     if run_dir_2.exists():
         shutil.rmtree(run_dir_2)
@@ -522,6 +609,7 @@ def check_g_client_failures_and_unresponsive_pause() -> CheckResult:
         idle_timeout=120.0,
         ledger_host_dir="./reports/verify_centralized/pause_client",
         depends_on_server=True,
+        allow_client_failures=True,
     )
     paused = False
     try:
@@ -543,6 +631,7 @@ def check_g_client_failures_and_unresponsive_pause() -> CheckResult:
         ps_2 = _compose_ps(compose_2, cmds)
         statuses_2 = {r.get("Name"): f"{r.get('State')}({r.get('ExitCode')})" for r in ps_2}
         any_running_2 = any(r.get("State") == "running" for r in ps_2)
+        fc_2 = _load_failed_clients_by_round(run_dir_2)
 
         g2_ok = (
             srv_rc_2 == 0
@@ -551,22 +640,31 @@ def check_g_client_failures_and_unresponsive_pause() -> CheckResult:
             and "client_1" in srv_logs_2
             and "DEADLINE_EXCEEDED" in srv_logs_2
             and "continued_with_survivors" in srv_logs_2
+            and any("client_1" in fc for fc in fc_2)
         )
     finally:
         if paused:
             _run_cmd(["docker", "unpause", "central_client_1"], cmds)
         _compose_down(compose_2, cmds)
 
-    ok = g1_ok and g2_ok
+    ok = g0_ok and g1_ok and g2_ok
     detail = (
-        f"g1(kill+stop+disconnect): ok={g1_ok}, statuses={statuses_1}; "
-        f"g2(pause timeout={pause_wait_sec:.1f}s): ok={g2_ok}, statuses={statuses_2}"
+        f"g0(strict_default_abort rc={srv_rc_0}): ok={g0_ok}, statuses={statuses_0}; "
+        f"g1(allow_fail kill+stop+disconnect): ok={g1_ok}, statuses={statuses_1}; "
+        f"g2(allow_fail pause timeout={pause_wait_sec:.1f}s): ok={g2_ok}, statuses={statuses_2}"
     )
-    return CheckResult("g. Docker client failures (kill/stop/net-disconnect/pause)", "PASS" if ok else "FAIL", detail, cmds)
+    return CheckResult("g. Docker client failures (strict abort + allow-failures)", "PASS" if ok else "FAIL", detail, cmds)
 
 
 def check_h_server_failures_and_shutdown() -> CheckResult:
     cmds: list[str] = []
+    try:
+        return _run_check_h_impl(cmds)
+    except Exception as err:  # noqa: BLE001
+        return CheckResult("h. Docker server failure (kill+idle exit, graceful SIGTERM)", "FAIL", f"{type(err).__name__}: {err}", cmds)
+
+
+def _run_check_h_impl(cmds: list[str]) -> CheckResult:
     # h1: abrupt kill of server + idle client self-exit without hanging
     run_dir = WORK_DIR / "fail_server"
     if run_dir.exists():
@@ -641,6 +739,14 @@ def check_i_docker_cleanup_audit() -> CheckResult:
     cmds: list[str] = []
     c_proc = _run_cmd(["docker", "ps", "-a", "--filter", "name=central_", "--format", "{{.Names}}"], cmds)
     n_proc = _run_cmd(["docker", "network", "ls", "--filter", "name=central_verify", "--format", "{{.Name}}"], cmds)
+    if c_proc.returncode != 0 or n_proc.returncode != 0:
+        err = (c_proc.stderr or n_proc.stderr or "Docker daemon unreachable").strip().splitlines()[-1]
+        return CheckResult(
+            "i. No leftover centralized Docker containers/networks",
+            "UNKNOWN/FAIL",
+            f"Docker daemon unreachable (ps_rc={c_proc.returncode}, net_rc={n_proc.returncode}): {err}",
+            cmds,
+        )
     leftover_c = [line.strip() for line in c_proc.stdout.splitlines() if line.strip()]
     leftover_n = [line.strip() for line in n_proc.stdout.splitlines() if line.strip()]
     ok = not leftover_c and not leftover_n

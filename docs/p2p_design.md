@@ -249,6 +249,8 @@ Recorded on commit `0f50681` using current `run_simulation.py` on CPU (`syntheti
   - **Round 1:** `weighted_loss=4.609`, `client_metrics={client_0: 0.0, client_1: 0.0, client_2: 0.0625}` (`client_accuracies=[0.0, 0.0, 6.25]`)
   - **Round 2:** `weighted_loss=4.5671`, `client_metrics={client_0: 0.0312, client_1: 0.0, client_2: 0.125}` (`client_accuracies=[3.12, 0.0, 12.5]`)
 
+*Downstream note: The 5 reported baseline results (`fedavg`, `local_only`, `fedprox`, `dfpl`, `ditto`) are unchanged because `weighted_loss`, `global_test_accuracy`, `mean_local_test_accuracy`, `std_local_test_accuracy`, `"Worst-10%"` (computed as `np.percentile(..., 10)`, i.e., the 10th percentile, to be named `P10` in reports), dispersion boxplots, and comparison curves are all order-independent; only per-client `client_id` labels in old JSON files were permuted.*
+
 *(Note: After the refactor, `local_only` and `fedavg` global/local accuracies will be compared against this baseline; any intentional change from fixing `pre_agg` -> `post_agg` evaluation or optimizer state must be explicitly accounted for.)*
 
 ---
